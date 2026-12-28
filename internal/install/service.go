@@ -24,6 +24,7 @@ type Service struct {
 	Loader       *templates.Loader
 	Out          cli.Output
 	beforeRemove func(string)
+	runtimeKept  bool
 }
 
 var startDeferredUninstall = platformStartDeferredUninstall
@@ -74,7 +75,10 @@ func New(cfg runtime.Config, out cli.Output) (*Service, error) {
 	}, nil
 }
 
+// Install installs or, with Force, replaces the runtime. Without Force it never
+// mixes versions: a runtime that differs from the source is kept as it is.
 func (s *Service) Install(ctx context.Context, cfg runtime.Config, opts InstallOptions) error {
+	s.runtimeKept = false
 	s.Out.Printf("[*] Installing agent47...\n")
 	if err := ctx.Err(); err != nil {
 		return err
@@ -116,6 +120,20 @@ func (s *Service) Install(ctx context.Context, cfg runtime.Config, opts InstallO
 	}
 	if err := ctx.Err(); err != nil {
 		return tx.fail(err)
+	}
+
+	if !opts.Force {
+		existing, err := s.inspectExistingRuntime(cfg)
+		if err != nil {
+			return tx.fail(err)
+		}
+		if !existing.matches {
+			if err := s.keepExistingRuntime(cfg, existing, opts); err != nil {
+				return tx.fail(err)
+			}
+			s.runtimeKept = true
+			return nil
+		}
 	}
 
 	if err := s.FS.MkdirAll(cfg.UserBinDir); err != nil {
@@ -349,7 +367,7 @@ func (s *Service) installManagedTemplates(m manifest.Manifest, cfg runtime.Confi
 
 	target := filepath.Join(cfg.Agent47Home, "templates")
 	if s.FS.IsDir(target) && !opts.Force {
-		s.Out.Warn("Templates already exist at %s (use --force to overwrite)", target)
+		s.Out.OK("Templates already current at %s", target)
 		return nil, nil
 	} else {
 		if s.FS.IsDir(target) && opts.Force {
@@ -408,7 +426,7 @@ func (s *Service) installManagedTemplates(m manifest.Manifest, cfg runtime.Confi
 func (s *Service) installManagedBinary(cfg runtime.Config, opts InstallOptions) error {
 	target := managedBinaryPath(cfg)
 	if s.FS.Exists(target) && !opts.Force {
-		s.Out.Warn("afs launcher already exists in %s (use --force to overwrite)", filepath.Join(cfg.Agent47Home, "bin"))
+		s.Out.OK("afs launcher already current in %s", filepath.Join(cfg.Agent47Home, "bin"))
 		return nil
 	}
 
@@ -977,4 +995,10 @@ func symlinkPointsExactlyTo(linkPath, expectedTarget, osName string) bool {
 		actualTarget = filepath.Join(filepath.Dir(linkPath), actualTarget)
 	}
 	return samePath(osName, actualTarget, expectedTarget)
+}
+
+// RuntimeKept reports whether the last Install kept an existing runtime that
+// does not match the source instead of installing or upgrading it.
+func (s *Service) RuntimeKept() bool {
+	return s.runtimeKept
 }

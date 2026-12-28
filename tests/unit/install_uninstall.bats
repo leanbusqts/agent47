@@ -45,18 +45,45 @@ teardown() { teardown_workdir; }
   PATH="$HOME/bin:$PATH" run "$ROOT_DIR/install.sh" --non-interactive
   assert_success
   assert_contains "$output" "afs launcher already exists"
-  assert_contains "$output" "Preserving unmanaged legacy helper add-agent"
+  assert_contains "$output" "Upgrade skipped"
+  assert_contains "$output" "./install.sh --force"
+  assert_not_contains "$output" "afs installed"
   assert_contains "$output" "afs entry already exists in ~/bin"
   run cat "$HOME/bin/add-agent"
   [ "$output" = "user-owned" ]
   run cat "$HOME/bin/afs"
   [ "$output" = "user-afs" ]
+  run cat "$AGENT47_HOME/bin/afs"
+  [ "$output" = "old-launcher" ]
+}
+
+@test "install without force keeps the recorded version of an older runtime" {
+  printf '%s\n' 0.0.1 > "$AGENT47_HOME/VERSION"
+  printf '%s\n' old-policy > "$AGENT47_HOME/templates/base/AGENTS.md"
+
+  PATH="$HOME/bin:$PATH" run "$ROOT_DIR/install.sh" --non-interactive
+  assert_success
+  assert_contains "$output" "installed version 0.0.1 was kept"
+  run cat "$AGENT47_HOME/VERSION"
+  [ "$output" = "0.0.1" ]
+
+  PATH="$HOME/bin:$PATH" run "$ROOT_DIR/install.sh" --force --non-interactive
+  assert_success
+  cmp "$ROOT_DIR/VERSION" "$AGENT47_HOME/VERSION"
+  cmp "$ROOT_DIR/templates/base/AGENTS.md" "$AGENT47_HOME/templates/base/AGENTS.md"
+
+  # Repeating a current install without force is not a skipped upgrade.
+  PATH="$HOME/bin:$PATH" run "$ROOT_DIR/install.sh" --non-interactive
+  assert_success
+  assert_contains "$output" "afs installation complete"
+  assert_not_contains "$output" "Upgrade skipped"
 }
 
 @test "force install preserves an unmanaged legacy helper" {
   printf '%s\n' user-owned > "$HOME/bin/add-agent"
   PATH="$HOME/bin:$PATH" run "$ROOT_DIR/install.sh" --force --non-interactive
   assert_success
+  assert_contains "$output" "Preserving unmanaged legacy helper add-agent"
   run cat "$HOME/bin/add-agent"
   [ "$output" = "user-owned" ]
 }
