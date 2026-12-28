@@ -35,7 +35,7 @@ Normal initialization preserves all existing out-of-contract content. The explic
 
 `AGENTS.md` is generic: every project receives the same bytes, without references to this repository's documents, commands, or paths. It keeps a small set of critical rules always visible and tells agents which `rules/*.yaml` to load for each kind of work. It sets a single-agent default, test-driven development for behavior changes, and evidence before any claim of completion.
 
-The base policy, which is `AGENTS.md` plus the three base rule files, must not exceed 40 KiB.
+The base policy, which is `AGENTS.md` plus the three base rule files, must not exceed 40 KiB. [Git attributes](.gitattributes) keep policy files and their mirrors on LF line endings even when a checkout uses `core.autocrlf=true`.
 
 Installed rules may cite the ID of a rule from a stack that is not installed. That citation is a catalog cross-reference, not a dependency. References to `AGENTS.md` sections always resolve in the installed policy.
 
