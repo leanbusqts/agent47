@@ -29,28 +29,85 @@ func TestCheckSecurityRuleIDsDetectsDuplicates(t *testing.T) {
 	}
 }
 
-func TestCheckAgentsSectionsWarnsOnMissingRequiredSection(t *testing.T) {
-	agentsFile := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteDoctorFile(t, agentsFile, "## Purpose\n## Authority Order\n")
+// policyHeadings is declared independently from requiredSections so that an
+// accidental change to the production list cannot update its own expectations.
+var policyHeadings = []string{
+	"## Purpose",
+	"## Authority Order",
+	"## Critical Rules",
+	"## Definitions",
+	"## Load Context On Demand",
+	"## Workflow",
+	"## Engineering Principles",
+	"## Specs, Plans, and Handoff",
+	"## Test-Driven Development",
+	"## Verification",
+	"## Agents",
+	"## Permissions",
+	"## Report",
+}
 
-	var stderr bytes.Buffer
-	service := Service{Out: cli.NewOutput(ioDiscard{}, &stderr)}
-	if !service.checkAgentsSections(agentsFile) {
-		t.Fatal("expected missing sections warning")
+func checkAgentsFixture(t *testing.T, content string) (bool, string) {
+	t.Helper()
+	agentsFile := filepath.Join(t.TempDir(), "AGENTS.md")
+	mustWriteDoctorFile(t, agentsFile, content)
+	var stdout, stderr bytes.Buffer
+	service := Service{Out: cli.NewOutput(&stdout, &stderr)}
+	warned := service.checkAgentsSections(agentsFile)
+	return warned, stdout.String() + stderr.String()
+}
+
+func TestCheckAgentsSectionsAcceptsDistributedTemplate(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "templates", "base", "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(stderr.String(), "AGENTS missing section") {
-		t.Fatalf("unexpected output: %s", stderr.String())
+	if warned, output := checkAgentsFixture(t, string(data)); warned {
+		t.Fatalf("distributed policy reported a warning: %s", output)
 	}
 }
 
-func TestCheckAgentsSectionsSucceedsWithRequiredSections(t *testing.T) {
-	agentsFile := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteDoctorFile(t, agentsFile, strings.Join(requiredSections, "\n")+"\n")
+func TestCheckAgentsSectionsAcceptsMinimalPolicy(t *testing.T) {
+	for name, separator := range map[string]string{"lf": "\n", "crlf": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			content := "# AGENTS.md" + separator + strings.Join(policyHeadings, separator) + separator
+			if warned, output := checkAgentsFixture(t, content); warned {
+				t.Fatalf("minimal policy reported a warning: %s", output)
+			}
+		})
+	}
+}
 
-	var stdout bytes.Buffer
-	service := Service{Out: cli.NewOutput(&stdout, ioDiscard{})}
-	if service.checkAgentsSections(agentsFile) {
-		t.Fatal("did not expect warning")
+func TestCheckAgentsSectionsRequiresEveryExactHeading(t *testing.T) {
+	replacements := map[string]func(string) string{
+		"omitted":        func(string) string { return "" },
+		"prefix":         func(heading string) string { return heading + " Extended" },
+		"inline mention": func(heading string) string { return "See " + heading },
+		"deeper heading": func(heading string) string { return "#" + heading },
+	}
+	for index, heading := range policyHeadings {
+		for name, replace := range replacements {
+			t.Run(heading+"/"+name, func(t *testing.T) {
+				lines := append([]string(nil), policyHeadings...)
+				lines[index] = replace(heading)
+				warned, output := checkAgentsFixture(t, strings.Join(lines, "\n")+"\n")
+				if !warned || !strings.Contains(output, "AGENTS missing section: "+heading+"\n") {
+					t.Fatalf("expected missing %q warning, warned=%v output=%s", heading, warned, output)
+				}
+			})
+		}
+	}
+}
+
+func TestCheckAgentsSectionsRejectsDuplicateAndUnexpectedHeadings(t *testing.T) {
+	for extra, want := range map[string]string{
+		"## Report":     "AGENTS duplicate section: ## Report",
+		"## Extra Part": "AGENTS unexpected section: ## Extra Part",
+	} {
+		warned, output := checkAgentsFixture(t, strings.Join(append(append([]string(nil), policyHeadings...), extra), "\n")+"\n")
+		if !warned || !strings.Contains(output, want) {
+			t.Fatalf("expected %q, warned=%v output=%s", want, warned, output)
+		}
 	}
 }
 

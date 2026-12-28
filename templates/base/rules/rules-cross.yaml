@@ -1,6 +1,6 @@
 metadata:
-  version: 1
-  last_updated: "2026-04-29"
+  version: 2
+  last_updated: "2026-12-28"
   owner: "platform-architecture"
   review_cadence: "quarterly"
 
@@ -12,14 +12,14 @@ rules:
     applies_to: ["all"]
     rule: "Adding, removing, or upgrading a dependency requires explicit approval, with rationale (benefit vs maintenance cost), license check, version pinning, and lockfile update."
     rationale: |
-      Replaces `dependencies:approval` (backend), `dependencies:approval` (frontend),
-      and `mobile:dependencies` (mobile), which were three near-identical rules.
-      AGENTS.md "Dependency Policy" section also references this canonical rule.
+      Every dependency adds supply-chain, license, and maintenance risk. AGENTS.md "Permissions" requires approval.
     how_to_apply: |
-      Approval is recorded in the PR description with: (a) why this dep over
-      alternatives, (b) license, (c) maintenance signals (last release, open issues),
-      (d) pinned version + integrity hash. New transitive risk requires re-approval.
-    refs: ["SEC-global-011", "AGENTS.md#dependency-policy", "AGENTS.md#approval-and-severity"]
+      Approval comes from the user or an authorized reviewer in the conversation, or
+      in a referenced decision, ticket, or pull request. Record: (a) benefit and why
+      this dep over alternatives, (b) license, (c) maintenance signals (last release,
+      open issues), (d) exact version, lockfile, and integrity hash. AGPL, SSPL, and
+      BUSL need explicit license approval. New transitive risk requires re-approval.
+    refs: ["SEC-global-011", "AGENTS.md#permissions"]
     tags: ["governance"]
 
   # ─── Testing ───────────────────────────────────────────────────────────────
@@ -27,10 +27,10 @@ rules:
     topic: "testing:order"
     severity: "high"
     applies_to: ["all"]
-    rule: "Tests cover happy path, error handling, and edge cases — in that order. Test names describe behavior, not implementation."
+    rule: "Start a bug fix with a test that reproduces it and any other behavior change with the happy path, then cover relevant error handling and edge cases. Test names describe behavior, not implementation."
     rationale: |
-      Mirrors AGENTS.md "Execution Model"; centralizing here so backend, frontend,
-      and mobile tests follow the same priority order.
+      Mirrors AGENTS.md "Test-Driven Development" so that every stack follows the same priority order.
+    refs: ["AGENTS.md#test-driven-development"]
 
   - id: "X-test-002"
     topic: "testing:behavior-over-impl"
@@ -51,8 +51,7 @@ rules:
     applies_to: ["all"]
     rule: "Logs are structured (key/value or JSON), include correlation/trace IDs where available, and never include secrets or unredacted PII."
     rationale: |
-      Material security, reliability, or operability risk can result when this rule is violated.
-      Treat this as an explicit review point and document any compensating control before merge.
+      Unstructured logs cannot be correlated across services, and leaked values persist in log storage.
     refs: ["SEC-global-002", "SEC-global-009"]
 
   - id: "X-obs-002"
@@ -60,15 +59,6 @@ rules:
     severity: "medium"
     applies_to: ["all"]
     rule: "Use log levels with consistent semantics: DEBUG = developer-only diagnostics; INFO = normal lifecycle events; WARN = recoverable anomaly; ERROR = action required by oncall; FATAL/CRITICAL = process is exiting."
-    examples:
-      dont: |
-        log.error("starting up")        # not an error; should be INFO
-        log.info(stack_trace, level=2)  # stack traces should be ERROR/WARN, not INFO
-        log.warning("ok")               # nothing wrong; should be DEBUG/INFO
-      do: |
-        log.info("server starting", port=port)
-        log.error("upstream call failed", error=err, retry_in=retry)
-        log.debug("cache miss", key=key)
 
   - id: "X-obs-003"
     topic: "observability:metrics"
@@ -96,8 +86,7 @@ rules:
     applies_to: ["all"]
     rule: "Persist and transmit timestamps in UTC (ISO-8601 with offset or epoch); convert to user's locale only at the rendering edge."
     rationale: |
-      Material security, reliability, or operability risk can result when this rule is violated.
-      Treat this as an explicit review point and document any compensating control before merge.
+      Local timestamps without an offset are ambiguous across zones and daylight-saving changes.
 
   # ─── Comments / Docstrings ─────────────────────────────────────────────────
   - id: "X-doc-001"

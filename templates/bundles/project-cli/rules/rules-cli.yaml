@@ -1,6 +1,6 @@
 metadata:
-  version: 3
-  last_updated: "2026-09-28"
+  version: 4
+  last_updated: "2026-12-28"
   owner: "platform-tooling"
   review_cadence: "quarterly"
 
@@ -102,10 +102,9 @@ rules:
     applies_to: ["cli"]
     rule: "Removed commands and flags pass through a deprecation window: emit a stderr warning naming the replacement, with a documented removal version."
     rationale: |
-      The SPEC.md "Commands intentionally outside the supported public surface"
-      list (afs install, afs upgrade, afs add-spec, afs templates, afs check-update)
-      shows that removal happens; the warning-then-remove protocol prevents
-      surprise breakage for downstream wrappers.
+      Scripts and downstream wrappers depend on published commands and flags. A
+      warning that names the replacement gives their owners time to migrate before
+      the removal breaks them.
 
   - id: "CLI-011"
     topic: "cli:no-telemetry-by-default"

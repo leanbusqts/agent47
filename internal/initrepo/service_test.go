@@ -94,6 +94,53 @@ func TestRunKeepsExistingManagedFilesWithoutForce(t *testing.T) {
 	assertInitFile(t, filepath.Join(root, "rules", "rules-cli.yaml"), "project cli\n")
 }
 
+func TestRunPreservesProjectDocumentsInEveryMode(t *testing.T) {
+	root := t.TempDir()
+	documents := map[string]string{
+		"README.md":        "# Readme\r\nno final newline",
+		"SNAPSHOT.md":      "project snapshot\n",
+		"SPEC.md":          "project spec\n\n",
+		"docs/SNAPSHOT.md": "nested snapshot\n",
+		"specs/product.md": "product spec\n",
+		"src/main.txt":     "source\x00bytes\n",
+	}
+	for path, body := range documents {
+		mustWriteInitFile(t, filepath.Join(root, filepath.FromSlash(path)), body)
+	}
+	service := testService(map[string]string{
+		agentsFile:                   "template agents\n",
+		"rules/security-global.yaml": "security\n",
+	})
+	set := resolve.InstallSet{Rules: []string{"security-global.yaml"}}
+
+	for _, step := range []struct {
+		name  string
+		force bool
+		apply bool
+	}{
+		{name: "init", apply: true},
+		{name: "repeated init", apply: true},
+		{name: "forced preview", force: true},
+		{name: "forced init", force: true, apply: true},
+	} {
+		plan, err := service.Plan(root, set, step.force)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if len(plan.Remove) != 0 {
+			t.Fatalf("%s plans to remove %v", step.name, plan.Remove)
+		}
+		if step.apply {
+			if err := service.Run(context.Background(), Options{Force: step.force, WorkDir: root, InstallSet: set}); err != nil {
+				t.Fatalf("%s: %v", step.name, err)
+			}
+		}
+		for path, body := range documents {
+			assertInitFile(t, filepath.Join(root, filepath.FromSlash(path)), body)
+		}
+	}
+}
+
 func TestRunRollsBackAllCommittedFilesWhenLaterRenameFails(t *testing.T) {
 	root := t.TempDir()
 	mustWriteInitFile(t, filepath.Join(root, agentsFile), "old agents\n")

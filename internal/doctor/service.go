@@ -24,25 +24,21 @@ func (WarningsError) Error() string {
 }
 
 var (
+	// Keep in sync with required_sections in scripts/check-agents-md.sh.
 	requiredSections = []string{
 		"## Purpose",
-		"## Scope",
-		"## Glossary",
 		"## Authority Order",
-		"## Required Inputs",
-		"## Executable Commands",
-		"## Context Efficiency",
-		"## Execution",
-		"## Filesystem And Approval Boundaries",
-		"## Approval And Severity",
-		"## Security Expectations",
-		"## Dependency Policy",
-		"## Stack Notes",
-		"## Output Expectations",
-		"## Verification And Rollback",
-		"## Git And Commits",
-		"## Communication Conventions",
-		"## Maintenance Of This File",
+		"## Critical Rules",
+		"## Definitions",
+		"## Load Context On Demand",
+		"## Workflow",
+		"## Engineering Principles",
+		"## Specs, Plans, and Handoff",
+		"## Test-Driven Development",
+		"## Verification",
+		"## Agents",
+		"## Permissions",
+		"## Report",
 	}
 	securityTemplateFiles = []string{
 		"security-global.yaml",
@@ -534,12 +530,38 @@ func (s *Service) checkAgentsSections(agentsFile string) bool {
 		s.Out.Warn("AGENTS.md missing")
 		return true
 	}
-	content := string(data)
-	for _, section := range requiredSections {
-		if !strings.Contains(content, section) {
-			s.Out.Warn("AGENTS missing section: %s", section)
-			return true
+	counts := map[string]int{}
+	var headings []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(line, "## ") {
+			continue
 		}
+		if counts[line] == 0 {
+			headings = append(headings, line)
+		}
+		counts[line]++
+	}
+	required := map[string]bool{}
+	invalid := false
+	for _, section := range requiredSections {
+		required[section] = true
+		if counts[section] == 0 {
+			s.Out.Warn("AGENTS missing section: %s", section)
+			invalid = true
+		}
+	}
+	for _, heading := range headings {
+		if !required[heading] {
+			s.Out.Warn("AGENTS unexpected section: %s", heading)
+			invalid = true
+		} else if counts[heading] > 1 {
+			s.Out.Warn("AGENTS duplicate section: %s", heading)
+			invalid = true
+		}
+	}
+	if invalid {
+		return true
 	}
 	s.Out.OK("AGENTS required sections present")
 	return false

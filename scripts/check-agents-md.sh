@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Validate AGENTS.md against the agent policy contract.
+# Validate AGENTS.md against the distributed agent policy contract.
 set -Eeuo pipefail
 
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
+target_lines=150
+max_lines=180
 err=0
 
 fail() {
@@ -18,102 +20,67 @@ warn() {
 exists_ref() {
   local ref="$1"
   case "$ref" in
-    *'*'* | *'<'*'>'* | SKILL.md | claude.md | .cursorrules | .codex/config.toml | .windsurf*) return 0 ;;
+    *'*'* | *'<'*'>'*) return 0 ;;
   esac
-  [ -e "$ref" ] && return 0
-  [ -e "rules/$ref" ] && return 0
-  [ -e "templates/base/rules/$ref" ] && return 0
-  [ -e "templates/manifest.txt" ] && [ "$ref" = "manifest.txt" ] && return 0
-  return 1
+  [ -e "$ref" ] || [ -e "rules/$ref" ]
 }
-
-if ! command -v python3 >/dev/null 2>&1; then
-  fail "python3 is required for metadata validation."
-fi
 
 if ! diff -q AGENTS.md templates/base/AGENTS.md >/dev/null 2>&1; then
   fail "AGENTS.md and templates/base/AGENTS.md differ."
 fi
 
 lines=$(wc -l < AGENTS.md | tr -d ' ')
-if [ "$lines" -gt 200 ]; then
-  fail "AGENTS.md is $lines lines, hard cap is 200."
-elif [ "$lines" -gt 180 ]; then
-  warn "AGENTS.md is $lines lines (target ~180, soft cap 180)."
+if [ "$lines" -gt "$max_lines" ]; then
+  fail "AGENTS.md is $lines lines, hard cap is $max_lines."
+elif [ "$lines" -gt "$target_lines" ]; then
+  warn "AGENTS.md is $lines lines, target is $target_lines."
 fi
 
-if command -v python3 >/dev/null 2>&1; then
-  if ! python3 - <<'PY'
-import re
-from pathlib import Path
-
-text = Path("AGENTS.md").read_text(encoding="utf-8")
-match = re.search(r"^<!--\n(agents-md:\s*\{[^}]+\})\n-->", text, re.M)
-if not match:
-    raise SystemExit(1)
-body = match.group(1)
-required = [
-    "version",
-    "last_updated",
-    "schema_version",
-    "owner",
-    "review_cadence",
-    "applies_to",
-    "mirror",
-    "max_lines",
-    "target_lines",
-]
-for key in required:
-    if not re.search(rf"\b{re.escape(key)}\s*:", body):
-        raise SystemExit(1)
-date_match = re.search(r'last_updated:\s*"(\d{4}-\d{2}-\d{2})"', body)
-if not date_match:
-    raise SystemExit(1)
-PY
-  then
-    fail "metadata header missing required agents-md keys or ISO last_updated."
-  fi
-fi
-
+# Keep in sync with requiredSections in internal/doctor/service.go.
 required_sections=(
   "Purpose"
-  "Scope"
-  "Glossary"
   "Authority Order"
-  "Required Inputs"
-  "Executable Commands"
-  "Context Efficiency"
-  "Repository Context"
-  "Execution"
+  "Critical Rules"
+  "Definitions"
+  "Load Context On Demand"
+  "Workflow"
   "Engineering Principles"
-  "Filesystem And Approval Boundaries"
-  "Approval And Severity"
-  "Security Expectations"
-  "Dependency Policy"
-  "Stack Notes"
-  "Output Expectations"
-  "Verification And Rollback"
-  "Git And Commits"
-  "Communication Conventions"
-  "Maintenance Of This File"
+  "Specs, Plans, and Handoff"
+  "Test-Driven Development"
+  "Verification"
+  "Agents"
+  "Permissions"
+  "Report"
 )
 
+headings=$(grep -E '^## ' AGENTS.md || true)
+expected_headings=$(printf '## %s\n' "${required_sections[@]}")
+
 for section in "${required_sections[@]}"; do
-  if ! grep -qE "^## ${section}$" AGENTS.md; then
+  if ! grep -qxF "## ${section}" <<<"$headings"; then
     fail "required section '## ${section}' missing."
   fi
 done
 
-dupes=$(grep -oE '\[AG-[0-9]{3}\]' AGENTS.md | sort | uniq -d || true)
-if [ -n "$dupes" ]; then
-  fail "duplicate AG declarations: $dupes"
-fi
+while IFS= read -r heading; do
+  [ -n "$heading" ] || continue
+  if ! grep -qxF "$heading" <<<"$expected_headings"; then
+    fail "unexpected section '$heading'."
+  fi
+done < <(sort -u <<<"$headings")
 
-section_count=$(grep -cE '^## ' AGENTS.md || true)
-expected_section_count=${#required_sections[@]}
-if [ "$section_count" -ne "$expected_section_count" ]; then
-  fail "expected $expected_section_count section headings, found $section_count."
-fi
+while IFS= read -r heading; do
+  [ -n "$heading" ] || continue
+  fail "duplicate section '$heading'."
+done < <(sort <<<"$headings" | uniq -d)
+
+# The policy ships unchanged to every project, so it must not describe this
+# repository. The generated context path is the only allowed product reference.
+maintainer_pattern='/(Users|home)/[^/[:space:]]+|[A-Za-z]:\\Users\\|(SPEC|SNAPSHOT|RUNBOOK)\.md|templates/(base|bundles|manifest\.txt)|make (agents|rules|rules-drift)-check|agent47'
+while IFS= read -r match; do
+  [ -n "$match" ] || continue
+  fail "maintainer-specific content in the distributed policy: $match"
+done < <(sed 's#\.agent47/context\.md##g' AGENTS.md | grep -nE "$maintainer_pattern" || true)
 
 # shellcheck disable=SC2016
 while IFS= read -r raw; do
