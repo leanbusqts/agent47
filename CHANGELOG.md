@@ -1,6 +1,8 @@
 # CHANGELOG
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
 ### Added
 - Added a repository-only Gitleaks pre-commit installer and a separate CI job for incoming commits and the checked-out tree. Neither changes projects initialized with `afs`.
 - `afs map` now infers `go test ./...`, `cargo test`, `pytest`, and Gradle wrapper test commands from root manifests when no test target or script is declared. Each command shows its evidence and whether it is declared or inferred. `afs` still never runs them.
