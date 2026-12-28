@@ -27,6 +27,9 @@ var (
 	idPattern       = regexp.MustCompile(`^((BE|FE|MO|GO|CLI|SCR|INF|DT|PL|MR|SHC|SHT)-[0-9]{3}|X-[a-z][a-z0-9-]*-[0-9]{3}|SEC-(global|py|js-ts|java-kotlin|csharp|swift|go|shell)-[0-9]{3})$`)
 	topicPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$`)
 	metadataPattern = regexp.MustCompile(`^metadata:$`)
+
+	headingPattern    = regexp.MustCompile(`^#{1,6} +(.+)$`)
+	anchorDropPattern = regexp.MustCompile(`[^\p{L}\p{N}_ -]`)
 )
 
 func main() {
@@ -68,14 +71,7 @@ func main() {
 	}
 
 	for _, rule := range all {
-		for _, ref := range rule.Refs {
-			if strings.Contains(ref, "#") || strings.HasSuffix(ref, ".md") {
-				continue
-			}
-			if _, ok := all[ref]; !ok {
-				errors = append(errors, fmt.Sprintf("%s: refs missing ID %s", rule.ID, ref))
-			}
-		}
+		errors = append(errors, referenceErrors(".", rule, all)...)
 	}
 
 	errors = append(errors, driftErrors()...)
@@ -89,6 +85,57 @@ func main() {
 	}
 
 	fmt.Printf("OK: %d rules across %d files validated.\n", totalRules, len(files))
+}
+
+// referenceErrors validates the two kinds of rule reference. A document
+// reference (`FILE.md` or `FILE.md#anchor`) must resolve to a real file and
+// heading, because AGENTS.md is installed with every rule set. A rule ID is a
+// catalog cross-reference: it must exist somewhere in the catalog, but it does
+// not make the referenced stack an installation dependency.
+func referenceErrors(root string, rule Rule, catalog map[string]Rule) []string {
+	var errors []string
+	for _, ref := range rule.Refs {
+		target, anchor, hasAnchor := strings.Cut(ref, "#")
+		if !strings.HasSuffix(target, ".md") {
+			if _, ok := catalog[ref]; !ok {
+				errors = append(errors, fmt.Sprintf("%s: refs missing ID %s", rule.ID, ref))
+			}
+			continue
+		}
+		var data []byte
+		err := os.ErrNotExist
+		if filepath.IsLocal(target) {
+			data, err = os.ReadFile(filepath.Join(root, target))
+		}
+		if err != nil {
+			errors = append(errors, fmt.Sprintf("%s: refs missing file %s", rule.ID, target))
+			continue
+		}
+		if hasAnchor && !headingAnchors(string(data))[anchor] {
+			errors = append(errors, fmt.Sprintf("%s: refs missing anchor %s", rule.ID, ref))
+		}
+	}
+	return errors
+}
+
+// headingAnchors returns the GitHub-style anchors of the Markdown headings
+// outside fenced code blocks.
+func headingAnchors(markdown string) map[string]bool {
+	anchors := map[string]bool{}
+	fenced := false
+	for _, line := range strings.Split(markdown, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+			continue
+		}
+		match := headingPattern.FindStringSubmatch(line)
+		if fenced || match == nil {
+			continue
+		}
+		anchor := anchorDropPattern.ReplaceAllString(strings.ToLower(strings.TrimSpace(match[1])), "")
+		anchors[strings.ReplaceAll(anchor, " ", "-")] = true
+	}
+	return anchors
 }
 
 func parseFile(path string) ([]Rule, []string) {

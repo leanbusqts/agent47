@@ -147,11 +147,18 @@ func printInitPlan(r *Root, result analyze.AnalysisResult, set resolve.InstallSe
 	printInitPlanGroup(r, "update", plan.Update)
 	printInitPlanGroup(r, "keep", plan.Keep)
 	printInitPlanGroup(r, "remove", plan.Remove)
-	printInitPlanGroup(r, "warnings", collectInitWarnings(result))
+	printInitPlanGroup(r, "warnings", collectInitWarnings(result, set))
 }
 
-func collectInitWarnings(result analyze.AnalysisResult) []string {
-	warnings := append([]string{}, result.Warnings...)
+// collectInitWarnings reports a composition conflict only if it affects the
+// final selection. An explicit bundle or an exclusion can settle a detected one.
+func collectInitWarnings(result analyze.AnalysisResult, set resolve.InstallSet) []string {
+	warnings := []string{}
+	for _, warning := range result.Warnings {
+		if warning != analyze.UnsupportedCompositionWarning || set.UnresolvedConflict {
+			warnings = append(warnings, warning)
+		}
+	}
 	for _, warning := range result.AgentPolicy.Warnings {
 		warnings = append(warnings, "agent policy warning: "+warning)
 	}
@@ -180,8 +187,8 @@ func collectInitWarnings(result analyze.AnalysisResult) []string {
 			warnings = append(warnings, tool.name+" policy warning: "+warning)
 		}
 	}
-	if result.UnresolvedConflict {
-		warnings = append(warnings, "unresolved project-type conflict; using the base bundle: "+strings.Join(result.ConflictProjectTypes, ", "))
+	if set.UnresolvedConflict {
+		warnings = append(warnings, "unresolved project-type conflict; using the base bundle: "+strings.Join(set.ConflictProjectTypes, ", "))
 	}
 	sort.Strings(warnings)
 	return uniqueStrings(warnings)

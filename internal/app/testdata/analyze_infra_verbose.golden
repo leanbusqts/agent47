@@ -17,8 +17,8 @@ Rules
   security-shell.yaml
 
 Evidence
-  project-type: Resolved project type infra (medium) (.tf files, helmfile.yaml, charts/, terraform/, infra/)
-  technology: Resolved technology infra (medium) (.tf files, helmfile.yaml, charts/, terraform/)
+  project-type: Resolved project type infra (medium) (.tf files)
+  technology: Resolved technology infra (medium) (.tf files)
 
 Agent policy
   AGENTS.md files: 0

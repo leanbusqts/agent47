@@ -1,6 +1,6 @@
 metadata:
-  version: 2
-  last_updated: "2026-05-11"
+  version: 3
+  last_updated: "2026-12-28"
   owner: "platform-infra"
   review_cadence: "quarterly"
 
@@ -13,7 +13,7 @@ rules:
     rationale: |
       An infra change can take down N services or leak secrets at the boundary.
       Pre-change documentation is the minimal guardrail before any mutation.
-    refs: ["SEC-global-005", "AGENTS.md#approval-and-severity"]
+    refs: ["SEC-global-005", "AGENTS.md#permissions"]
 
   - id: "INF-002"
     topic: "infra:state-and-secrets"

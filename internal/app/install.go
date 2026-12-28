@@ -44,6 +44,7 @@ func (r *Root) runInstallInternal(ctx context.Context, cfg runtime.Config, args 
 		r.out.Err("%v", err)
 		return 1
 	}
+	postOpts.RuntimeKept = service.RuntimeKept()
 	if err := install.RunPostInstall(ctx, cfg, r.out, postOpts); err != nil {
 		r.out.Err("%v", err)
 		return 1

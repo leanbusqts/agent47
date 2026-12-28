@@ -500,14 +500,23 @@ func validatedCommandSignals(root string, pathSet map[string]bool, docs []inspec
 	makePattern := regexp.MustCompile(`\bmake[ \t]+([A-Za-z0-9_.-]+)\b`)
 	packagePattern := regexp.MustCompile(`\b(?:npm|pnpm|yarn)[ \t]+(?:run[ \t]+)?([A-Za-z0-9_.:-]+)\b`)
 	taskPattern := regexp.MustCompile(`\b(?:task|just)[ \t]+([A-Za-z0-9_.:-]+)\b`)
+	ecosystemCommands, goModule := ecosystemTestCommands(root, pathSet)
+	goTest := regexp.MustCompile(`\bgo[ \t]+test\b`)
+	goWork := regexp.MustCompile(`\bgo[ \t]+(?:build|run|vet)\b`)
 	for _, doc := range docs {
+		markdown := strings.EqualFold(filepath.Ext(doc.Path), ".md")
+		fenced := false
 		for _, raw := range strings.Split(doc.Body, "\n") {
 			line := strings.ToLower(strings.TrimSpace(raw))
+			if strings.HasPrefix(line, "```") {
+				fenced = !fenced
+				continue
+			}
 			if line == "" || commandLineIsNegated(line) {
 				continue
 			}
 			for _, match := range makePattern.FindAllStringSubmatch(line, -1) {
-				if !makeTargets[match[1]] {
+				if !makeTargets[match[1]] || IsCleanupCommand(match[1]) {
 					continue
 				}
 				if commandNameIsVerification(match[1]) {
@@ -517,7 +526,7 @@ func validatedCommandSignals(root string, pathSet map[string]bool, docs []inspec
 				}
 			}
 			for _, match := range packagePattern.FindAllStringSubmatch(line, -1) {
-				if !packageScripts[match[1]] {
+				if !packageScripts[match[1]] || IsCleanupCommand(match[1]) {
 					continue
 				}
 				if commandNameIsVerification(match[1]) {
@@ -527,7 +536,7 @@ func validatedCommandSignals(root string, pathSet map[string]bool, docs []inspec
 				}
 			}
 			for _, match := range taskPattern.FindAllStringSubmatch(line, -1) {
-				if !taskTargets[match[1]] {
+				if !taskTargets[match[1]] || IsCleanupCommand(match[1]) {
 					continue
 				}
 				if commandNameIsVerification(match[1]) {
@@ -536,10 +545,19 @@ func validatedCommandSignals(root string, pathSet map[string]bool, docs []inspec
 					otherFound, otherPath = true, doc.Path
 				}
 			}
-			if pathSet["go.mod"] && regexp.MustCompile(`\bgo[ \t]+test\b`).MatchString(line) {
+			if markdown {
+				for _, candidate := range commandCandidates(line, fenced) {
+					for _, command := range ecosystemCommands {
+						if command.supported && command.pattern.MatchString(candidate) {
+							testFound, testPath = true, doc.Path
+						}
+					}
+				}
+			}
+			if goModule && goTest.MatchString(line) {
 				testFound, testPath = true, doc.Path
 			}
-			if pathSet["go.mod"] && regexp.MustCompile(`\bgo[ \t]+(?:build|run|vet)\b`).MatchString(line) {
+			if goModule && goWork.MatchString(line) {
 				otherFound, otherPath = true, doc.Path
 			}
 		}
@@ -553,17 +571,8 @@ func discoverPackageScripts(root string) map[string]bool {
 	if err != nil || read.Truncated {
 		return result
 	}
-	var manifest struct {
-		Scripts map[string]json.RawMessage `json:"scripts"`
-	}
-	if json.Unmarshal(read.Body, &manifest) != nil {
-		return result
-	}
-	for name, raw := range manifest.Scripts {
-		var command string
-		if json.Unmarshal(raw, &command) == nil && strings.TrimSpace(command) != "" {
-			result[strings.ToLower(name)] = true
-		}
+	for _, name := range PackageScripts(read.Body) {
+		result[strings.ToLower(name)] = true
 	}
 	return result
 }
@@ -613,21 +622,9 @@ func discoverCLICommands(root string, paths []string) (map[string]bool, map[stri
 	}
 	read, err := safeReadRepositoryFile(root, "package.json", maxInspectedFileBytes)
 	if err == nil && !read.Truncated {
-		var manifest struct {
-			Name string          `json:"name"`
-			Bin  json.RawMessage `json:"bin"`
-		}
-		if json.Unmarshal(read.Body, &manifest) == nil {
-			var single string
-			if json.Unmarshal(manifest.Bin, &single) == nil && strings.TrimSpace(single) != "" && strings.TrimSpace(manifest.Name) != "" {
-				binaries[strings.ToLower(manifest.Name)] = true
-			} else {
-				var named map[string]json.RawMessage
-				if json.Unmarshal(manifest.Bin, &named) == nil {
-					for name := range named {
-						binaries[strings.ToLower(name)] = true
-					}
-				}
+		for _, name := range parsePackageManifest(string(read.Body)).binNames() {
+			if name != "" {
+				binaries[strings.ToLower(name)] = true
 			}
 		}
 	}
@@ -965,11 +962,8 @@ func discoverMakeTargets(root string) map[string]bool {
 	if err != nil || read.Truncated {
 		return targets
 	}
-	pattern := regexp.MustCompile(`^([A-Za-z0-9_.-]+)\s*:`)
-	for _, line := range strings.Split(string(read.Body), "\n") {
-		if match := pattern.FindStringSubmatch(line); len(match) == 2 {
-			targets[match[1]] = true
-		}
+	for _, target := range MakeTargets(read.Body) {
+		targets[target] = true
 	}
 	return targets
 }

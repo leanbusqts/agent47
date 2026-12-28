@@ -1,6 +1,35 @@
 # CHANGELOG
 ## [Unreleased]
 
+### Added
+- Added a repository-only Gitleaks pre-commit installer and a separate CI job for incoming commits and the checked-out tree. Neither changes projects initialized with `afs`.
+- `afs map` now infers `go test ./...`, `cargo test`, `pytest`, and Gradle wrapper test commands from root manifests when no test target or script is declared. Each command shows its evidence and whether it is declared or inferred. `afs` still never runs them.
+- `afs analyze --deep` recognizes documented `cargo test`, `pytest`, and Gradle wrapper test commands when the matching root files exist.
+- `make rules-check` rejects rule references to missing `AGENTS.md` sections.
+
+- Repositories that combine `backend` with `frontend`, or `backend` with `cli`, now receive the rules for both types. The same pairs work with `--bundle`.
+- Gradle and Maven projects that use Spring are detected as `backend`.
+
+### Changed
+- Replaced the installed `AGENTS.md` with one generic, shorter policy. It keeps critical rules always visible, loads detailed rules on demand, works as a single agent unless the user asks for orchestration, uses test-driven development, and requires evidence before completion. Existing projects keep their current policy until they migrate explicitly.
+- Retired the policy metadata header and every `[AG-NNN]` identifier. Use the section names instead: Permissions for approvals, dependencies, and Git; Load Context On Demand for rules and the map; Test-Driven Development for test order; and Verification for checks and rollback. Rule IDs in `rules/*.yaml` and diagnostic IDs are unchanged.
+- `afs doctor` compares complete section headings and also warns about duplicate or unexpected ones.
+- Shortened rationales and examples in the base rules. Bug fixes start with a regression test. The base policy is now limited to 40 KiB.
+- Gave each fact in the project documentation a single owner.
+
+### Fixed
+- Aligned static Go and Gradle evidence in map and deep analysis. Cleanup targets no longer count as tests, and declared targets such as `go-test-unit` take precedence over inference.
+- Corrected stack selection for React Native, invalid Node executable declarations, commented build configuration, and Android build-tool dependencies.
+- Installing without `--force` no longer records a new version over an older runtime. When the installed launcher or templates differ from the source, the installer keeps the whole runtime, including `VERSION` and legacy helpers, and reports the skipped upgrade with the command to replace it. Update instructions now include `--force` or `-Force`. If you upgraded without `--force` before, run the installer again to check for older files.
+- `afs init --bundle cli --bundle monorepo-tooling` no longer fails at random. Both monorepo aliases and either argument order produce the same plan.
+- A generic `src/`, `app/`, or `pages/` directory no longer makes a repository `frontend`, and a Gradle build alone no longer makes it `mobile`. Detection now needs evidence such as a UI framework or an Android plugin.
+- `afs analyze` lists only evidence that exists in the repository.
+- `--exclude-bundle` is applied before the fallback to the base bundle, so it can settle a conflict between detected types. Init no longer warns about a base-only fallback when an explicit bundle or an exclusion settled it.
+- The installed policy no longer contains a maintainer path, agent47-specific commands, or references that `afs analyze --deep` reports as stale in a new project.
+- `afs map` keeps listing rules selected with `afs init --bundle` after a refresh, in a separate group when the repository shows no evidence that they apply.
+- `afs map` and `afs analyze` no longer skip nested source directories named `templates`; only a root `templates/` payload is excluded.
+- Makefile variables, `define` bodies, and package scripts without a string command are no longer reported as commands.
+
 ## [2.0.4] - 2026-10-01
 
 ### Changed

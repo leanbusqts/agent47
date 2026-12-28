@@ -1,18 +1,19 @@
 metadata:
-  version: 2
-  last_updated: "2026-05-11"
+  version: 3
+  last_updated: "2026-12-28"
   owner: "platform-quality"
   review_cadence: "quarterly"
 
 rules:
-  - id: "SHT-001"   # = X-test-001 in §4.3
+  - id: "SHT-001"
     topic: "testing:coverage-shape"
     severity: "high"
     applies_to: ["all"]
-    rule: "Tests are added in order: happy path, failure path, edge cases. Coverage reflects the risk of the change, not raw file count."
+    rule: "Add tests in order: the bug reproducer when fixing a bug, otherwise the happy path; then the relevant failure and edge cases. Coverage reflects the risk of the change, not raw file count."
     rationale: |
-      Coverage-as-target is a Goodhart's Law trap. The order forces the riskier
-      cases first.
+      Coverage-as-target is a Goodhart's Law trap. The order proves the requested
+      behavior first and then forces the riskier cases.
+    refs: ["X-test-001"]
 
   - id: "SHT-002"
     topic: "testing:determinism"

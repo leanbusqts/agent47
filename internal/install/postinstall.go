@@ -25,6 +25,7 @@ var (
 type PostInstallOptions struct {
 	NonInteractive bool
 	SkipPathCheck  bool
+	RuntimeKept    bool
 }
 
 func RunPostInstall(_ context.Context, cfg runtime.Config, out cli.Output, opts PostInstallOptions) error {
@@ -34,7 +35,7 @@ func RunPostInstall(_ context.Context, cfg runtime.Config, out cli.Output, opts 
 
 	if PathContains(cfg.OS, cfg.UserBinDir) {
 		out.OK("~/bin in PATH")
-		out.OK("afs installed")
+		reportInstalled(out, opts)
 		out.Info("Run: afs doctor")
 		return nil
 	}
@@ -50,7 +51,7 @@ func RunPostInstall(_ context.Context, cfg runtime.Config, out cli.Output, opts 
 
 	if opts.NonInteractive || !postInstallHasTTY(os.Stdin) || !postInstallHasTTY(os.Stdout) {
 		out.Warn("Non-interactive install; skipping shell rc update")
-		out.OK("afs installed")
+		reportInstalled(out, opts)
 		out.Info("Run: afs doctor")
 		return nil
 	}
@@ -73,9 +74,15 @@ func RunPostInstall(_ context.Context, cfg runtime.Config, out cli.Output, opts 
 		out.Warn("Skipped adding to %s; update manually if needed", rcFile)
 	}
 
-	out.OK("afs installed")
+	reportInstalled(out, opts)
 	out.Info("Run: afs doctor")
 	return nil
+}
+
+func reportInstalled(out cli.Output, opts PostInstallOptions) {
+	if !opts.RuntimeKept {
+		out.OK("afs installed")
+	}
 }
 
 func detectShellRCFile(shellPath, homeDir string) string {
@@ -140,14 +147,14 @@ func hasTTY(file *os.File) bool {
 
 func runWindowsPostInstall(cfg runtime.Config, out cli.Output, opts PostInstallOptions) error {
 	if opts.SkipPathCheck {
-		out.OK("afs installed")
+		reportInstalled(out, opts)
 		out.Info("Run: afs doctor")
 		return nil
 	}
 
 	if PathContains(cfg.OS, cfg.UserBinDir) {
 		out.OK("managed bin in PATH")
-		out.OK("afs installed")
+		reportInstalled(out, opts)
 		out.Info("Run: afs doctor")
 		return nil
 	}
@@ -155,7 +162,7 @@ func runWindowsPostInstall(cfg runtime.Config, out cli.Output, opts PostInstallO
 	out.Warn("managed bin not in PATH")
 	out.Info("Add this directory to your user PATH:")
 	out.Printf("%s\n", cfg.UserBinDir)
-	out.OK("afs installed")
+	reportInstalled(out, opts)
 	out.Info("Run: afs doctor")
 	return nil
 }

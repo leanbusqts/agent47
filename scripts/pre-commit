@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+scanner="$(dirname "$0")/gitleaks"
+if [ ! -x "$scanner" ]; then
+  echo 'Missing Gitleaks. Run scripts/install-secret-hook as described in RUNBOOK.md.' >&2
+  exit 1
+fi
+
+# Local edits to scan configuration must not silently exempt staged content.
+unset GITLEAKS_CONFIG
+export GITLEAKS_CONFIG_TOML='[extend]
+useDefault = true'
+exec "$scanner" git --pre-commit --staged --redact=100 --no-banner \
+  --ignore-gitleaks-allow --gitleaks-ignore-path=/dev/null .

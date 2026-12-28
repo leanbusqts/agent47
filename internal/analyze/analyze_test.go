@@ -51,10 +51,8 @@ func TestAnalyzeBoundsManifestReads(t *testing.T) {
 
 func TestAnalyzeDetectsUnresolvedConflict(t *testing.T) {
 	root := t.TempDir()
-	mustWriteAnalyzeFile(t, filepath.Join(root, "package.json"), `{"dependencies":{"react":"1.0.0","express":"1.0.0"}}`)
-	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteAnalyzeFile(t, filepath.Join(root, "package.json"), `{"dependencies":{"express":"1.0.0"}}`)
+	mustWriteAnalyzeFile(t, filepath.Join(root, "main.tf"), "terraform {}\n")
 	if err := os.MkdirAll(filepath.Join(root, "api"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +64,7 @@ func TestAnalyzeDetectsUnresolvedConflict(t *testing.T) {
 	if !result.UnresolvedConflict {
 		t.Fatal("expected unresolved conflict")
 	}
-	if len(result.ConflictProjectTypes) != 2 || result.ConflictProjectTypes[0] != "backend" || result.ConflictProjectTypes[1] != "frontend" {
+	if len(result.ConflictProjectTypes) != 2 || result.ConflictProjectTypes[0] != "backend" || result.ConflictProjectTypes[1] != "infra" {
 		t.Fatalf("unexpected conflict project types: %v", result.ConflictProjectTypes)
 	}
 }
@@ -380,6 +378,31 @@ func TestAnalyzeDeepReadyRepository(t *testing.T) {
 	}
 }
 
+func TestAnalyzeDeepSafetyRequiresApprovalAndDestructiveGuidance(t *testing.T) {
+	for name, tc := range map[string]struct {
+		policy string
+		ready  bool
+	}{
+		"both boundaries":         {policy: "Changes require approval. Ask before any destructive operation.\n", ready: true},
+		"no approval":             {policy: "Avoid any destructive operation.\n"},
+		"no destructive guidance": {policy: "Changes require approval.\n"},
+		"neither":                 {policy: "Write small functions.\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			mustWriteAnalyzeFile(t, filepath.Join(root, "AGENTS.md"), "# Policy\n"+tc.policy)
+			mustWriteAnalyzeFile(t, filepath.Join(root, "rules", "security-global.yaml"), "rules: []\n")
+			result, err := (Service{}).AnalyzeWithOptions(root, AnalyzeOptions{Deep: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.AgentReadiness.Dimensions.Safety == DimensionReady; got != tc.ready {
+				t.Fatalf("safety ready=%v, want %v: %+v", got, tc.ready, result.AgentReadiness)
+			}
+		})
+	}
+}
+
 func TestAnalyzeDeepDoesNotTreatPromptDirectoryAsPromptFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "prompts"), 0o755); err != nil {
@@ -594,6 +617,96 @@ func TestAnalyzeDeepNegatedCommandsDoNotSatisfyOperability(t *testing.T) {
 	}
 }
 
+func TestAnalyzeDeepTestCommandClaimRequiresDocumentedCommandAndEvidence(t *testing.T) {
+	const goMod = "module example.com/project\n"
+	gradle := map[string]string{"gradlew": "#!/bin/sh\n", "build.gradle": ""}
+	with := func(files map[string]string, readme string) map[string]string {
+		merged := map[string]string{"README.md": readme}
+		for path, body := range files {
+			merged[path] = body
+		}
+		return merged
+	}
+	cases := map[string]struct {
+		files map[string]string
+		want  bool
+	}{
+		"make documented":              {with(map[string]string{"Makefile": "test:\n\ttrue\n"}, "Run `make test`.\n"), true},
+		"make variable":                {with(map[string]string{"Makefile": "test := 1\n"}, "Run `make test`.\n"), false},
+		"npm documented":               {with(map[string]string{"package.json": `{"scripts":{"test":"vitest"}}`}, "Run `npm test`.\n"), true},
+		"npm null script":              {with(map[string]string{"package.json": `{"scripts":{"test":null}}`}, "Run `npm test`.\n"), false},
+		"npm object script":            {with(map[string]string{"package.json": `{"scripts":{"test":{"run":"x"}}}`}, "Run `npm test`.\n"), false},
+		"task documented":              {with(map[string]string{"Taskfile.yml": "tasks:\n  test:\n    cmds: [x]\n"}, "Run `task test`.\n"), true},
+		"just documented":              {with(map[string]string{"justfile": "test:\n  x\n"}, "Run `just test`.\n"), true},
+		"go documented":                {with(map[string]string{"go.mod": goMod}, "Run `go test ./...`.\n"), true},
+		"go inferred only":             {with(map[string]string{"go.mod": goMod, "a_test.go": "package a\n"}, "A library.\n"), false},
+		"go without manifest":          {with(nil, "Run `go test ./...`.\n"), false},
+		"go missing module path":       {with(map[string]string{"go.mod": "module\n"}, "Run `go test ./...`."), false},
+		"go invalid version":           {with(map[string]string{"go.mod": goMod + "go nonsense\n"}, "Run `go test ./...`."), false},
+		"go missing requirement":       {with(map[string]string{"go.mod": goMod + "require\n"}, "Run `go test ./...`."), false},
+		"make cleanup suffix":          {with(map[string]string{"Makefile": "test-clean:\n\ttrue\n"}, "Run `make test-clean`."), false},
+		"npm cleanup segment":          {with(map[string]string{"package.json": `{"scripts":{"test:remove:all":"true"}}`}, "Run `npm run test:remove:all`."), false},
+		"gradle wrapper directory":     {with(map[string]string{"build.gradle": "", "gradlew/file": ""}, "Run `./gradlew test`."), false},
+		"gradle build directory":       {with(map[string]string{"build.gradle/file": "", "gradlew": ""}, "Run `./gradlew test`."), false},
+		"cargo documented":             {with(map[string]string{"Cargo.toml": "[package]\n"}, "```bash\n$ cargo test --all\n```\n"), true},
+		"cargo without manifest":       {with(nil, "Run `cargo test`.\n"), false},
+		"cargo unrelated manifest":     {with(map[string]string{"Cargo.toml": "[profile.dev]\n"}, "Run `cargo test`.\n"), false},
+		"cargo negated":                {with(map[string]string{"Cargo.toml": "[package]\n"}, "Do not run `cargo test`.\n"), false},
+		"pytest documented":            {with(map[string]string{"pytest.ini": "[pytest]\n"}, "Run `python -m pytest`.\n"), true},
+		"pytest prose":                 {with(map[string]string{"pytest.ini": "[pytest]\n"}, "The suite uses pytest fixtures.\n"), false},
+		"pytest unconfigured":          {with(map[string]string{"pyproject.toml": "[project]\ndependencies = [\"pytest\"]\n"}, "Run `pytest`.\n"), false},
+		"gradle documented":            {with(gradle, "Run `./gradlew test`.\n"), true},
+		"gradle other wrapper":         {with(gradle, "Run `.\\gradlew.bat test`.\n"), false},
+		"gradle wrapper without build": {with(map[string]string{"gradlew": "#!/bin/sh\n"}, "Run `./gradlew test`.\n"), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for path, body := range tc.files {
+				mustWriteAnalyzeFile(t, filepath.Join(root, path), body)
+			}
+			result, err := (Service{}).AnalyzeWithOptions(root, AnalyzeOptions{Deep: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim, ok := findClaim(result.AgentReadiness.Claims, "operability.test_command")
+			if !ok || (claim.Status == ClaimConfirmed) != tc.want {
+				t.Fatalf("test command confirmed=%v, want %v: %+v", claim.Status == ClaimConfirmed, tc.want, claim)
+			}
+			if tc.want && claim.Path != "README.md" {
+				t.Fatalf("unexpected claim path: %+v", claim)
+			}
+			if result.AgentReadiness.Status == ReadinessReady {
+				t.Fatalf("a command alone must not make the repository ready: %+v", result.AgentReadiness)
+			}
+		})
+	}
+}
+
+func TestMalformedGoModuleCannotMakeProjectReady(t *testing.T) {
+	root := t.TempDir()
+	for path, body := range map[string]string{
+		"go.mod": "module\n", "a_test.go": "package a\n",
+		"README.md":                  "# Example\nRun `go test ./...` and `go build ./...`.",
+		"AGENTS.md":                  "Require approval for any destructive operation.",
+		"rules/security-global.yaml": "rules: []",
+	} {
+		mustWriteAnalyzeFile(t, filepath.Join(root, path), body)
+	}
+	result, err := (Service{}).AnalyzeWithOptions(root, AnalyzeOptions{Deep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"operability.test_command", "operability.work_command"} {
+		if claim, ok := findClaim(result.AgentReadiness.Claims, id); !ok || claim.Status == ClaimConfirmed {
+			t.Errorf("unexpected %s claim: %+v", id, claim)
+		}
+	}
+	if result.AgentReadiness.Status == ReadinessReady {
+		t.Fatal("malformed module reported ready")
+	}
+}
+
 func TestAnalyzeDeepReportsPackageTaskAndManagedPathDrift(t *testing.T) {
 	root := t.TempDir()
 	mustWriteAnalyzeFile(t, filepath.Join(root, "README.md"), "Run `npm run ghost`, `task absent`, `sample ghost`, and inspect `rules/missing.yaml`.\n")
@@ -686,6 +799,26 @@ func TestEvidenceRedactionCoversCommonCredentialsAndLocalPaths(t *testing.T) {
 		if strings.Contains(got, sensitive) {
 			t.Fatalf("evidence leaked %q: %s", sensitive, got)
 		}
+	}
+}
+
+func TestInspectRepositoryExcludesOnlyRootTemplatePayload(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{"templates/base/AGENTS.md", "internal/templates/loader.go", "internal/vendor/dep.go", "node_modules/pkg/index.js"} {
+		mustWriteAnalyzeFile(t, filepath.Join(root, filepath.FromSlash(path)), "content\n")
+	}
+	inventory, err := inspectRepository(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, entry := range inventory.Entries {
+		if !entry.IsDir {
+			files = append(files, entry.Path)
+		}
+	}
+	if len(files) != 1 || files[0] != "internal/templates/loader.go" {
+		t.Fatalf("unexpected inventory: %v", files)
 	}
 }
 
