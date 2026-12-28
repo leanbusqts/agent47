@@ -3,6 +3,7 @@ package resolve
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/leanbusqts/agent47/internal/analyze"
 )
@@ -114,13 +115,6 @@ var bundles = map[string]Bundle{
 	},
 }
 
-var supportedProjectCompositions = map[string]bool{
-	"cli+monorepo-tooling": true,
-	"cli+scripts":          true,
-	"desktop+scripts":      true,
-	"desktop+plugin":       true,
-}
-
 var bundleAliases = map[string]string{
 	"base":             "base",
 	"frontend":         "project-frontend",
@@ -136,7 +130,7 @@ var bundleAliases = map[string]string{
 }
 
 func Resolve(result analyze.AnalysisResult, opts Options) (InstallSet, error) {
-	resolved, err := resolvedBundles(result, opts)
+	resolved, conflict, err := resolvedBundles(result, opts)
 	if err != nil {
 		return InstallSet{}, err
 	}
@@ -146,8 +140,8 @@ func Resolve(result analyze.AnalysisResult, opts Options) (InstallSet, error) {
 		Bundles:              resolved,
 		CreateFiles:          []string{"AGENTS.md"},
 		KeepFiles:            []string{"README.md", "SNAPSHOT.md", "SPEC.md", ".agents", "skills", "prompts"},
-		UnresolvedConflict:   result.UnresolvedConflict,
-		ConflictProjectTypes: append([]string{}, result.ConflictProjectTypes...),
+		UnresolvedConflict:   len(conflict) > 0,
+		ConflictProjectTypes: append([]string{}, conflict...),
 	}
 
 	for _, bundleID := range resolved {
@@ -160,10 +154,12 @@ func Resolve(result analyze.AnalysisResult, opts Options) (InstallSet, error) {
 
 	if len(opts.ExplicitBundles) > 0 {
 		set.DecisionNotes = append(set.DecisionNotes, "Explicit bundle selection overrides automatic resolution.")
-	} else if result.UnresolvedConflict {
+	} else if set.UnresolvedConflict {
 		set.DecisionNotes = append(set.DecisionNotes, "Multiple project types detected with no supported automatic composition; using the base bundle only.")
 	} else if result.LowSignal {
 		set.DecisionNotes = append(set.DecisionNotes, "No strong project signals found; using the base bundle only.")
+	} else if len(resolved) == 1 && len(opts.ExcludeBundles) > 0 {
+		set.DecisionNotes = append(set.DecisionNotes, "Every detected project type was excluded; using the base bundle only.")
 	} else {
 		set.DecisionNotes = append(set.DecisionNotes, "Resolved bundles from detected project types and technologies.")
 	}
@@ -171,86 +167,59 @@ func Resolve(result analyze.AnalysisResult, opts Options) (InstallSet, error) {
 	return set, nil
 }
 
-func resolvedBundles(result analyze.AnalysisResult, opts Options) ([]string, error) {
-	for _, excluded := range opts.ExcludeBundles {
-		bundleID, ok := bundleAliases[excluded]
+// resolvedBundles returns the selected bundles. If the remaining detected
+// project types cannot be combined, it returns the base bundle and those types.
+func resolvedBundles(result analyze.AnalysisResult, opts Options) (selected, conflict []string, err error) {
+	excluded := map[string]bool{}
+	for _, name := range opts.ExcludeBundles {
+		bundleID, ok := bundleAliases[name]
 		if !ok {
-			return nil, fmt.Errorf("unknown bundle: %s", excluded)
+			return nil, nil, fmt.Errorf("unknown bundle: %s", name)
 		}
 		if bundleID == "base" {
-			return nil, fmt.Errorf("cannot exclude the base bundle")
+			return nil, nil, fmt.Errorf("cannot exclude the base bundle")
 		}
+		excluded[bundleID] = true
 	}
 
+	selected = []string{"base"}
 	if len(opts.ExplicitBundles) > 0 {
-		selected := []string{"base"}
 		for _, item := range opts.ExplicitBundles {
 			bundleID, ok := bundleAliases[item]
 			if !ok {
-				return nil, fmt.Errorf("unknown bundle: %s", item)
+				return nil, nil, fmt.Errorf("unknown bundle: %s", item)
 			}
 			selected = append(selected, bundleID)
 		}
-		for _, excluded := range opts.ExcludeBundles {
-			bundleID, ok := bundleAliases[excluded]
-			if !ok {
-				return nil, fmt.Errorf("unknown bundle: %s", excluded)
+		for _, name := range opts.ExcludeBundles {
+			if containsBundle(selected, bundleAliases[name]) {
+				return nil, nil, fmt.Errorf("bundle cannot be both included and excluded: %s", name)
 			}
-			if bundleID == "base" {
-				return nil, fmt.Errorf("cannot exclude the base bundle")
-			}
-			if containsBundle(selected, bundleID) {
-				return nil, fmt.Errorf("bundle cannot be both included and excluded: %s", excluded)
-			}
-			selected = remove(selected, bundleID)
 		}
 		selected = uniqSorted(selected)
 		if err := validateBundleSelection(selected); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return expandBundleDependencies(selected)
+		selected, err = expandBundleDependencies(selected)
+		return selected, nil, err
 	}
 
-	if result.LowSignal || len(result.ProjectTypes) == 0 {
-		return []string{"base"}, nil
-	}
-	if result.UnresolvedConflict {
-		return []string{"base"}, nil
-	}
-
+	// Exclusions apply first because they can settle a conflict.
 	projectIDs := make([]string, 0, len(result.ProjectTypes))
 	for _, projectType := range result.ProjectTypes {
-		switch projectType.ID {
-		case "frontend", "backend", "mobile", "cli", "scripts", "infra", "monorepo-tooling", "desktop", "plugin":
-			projectIDs = append(projectIDs, projectType.ID)
+		bundleID, ok := bundleAliases[projectType.ID]
+		if !ok || excluded[bundleID] {
+			continue
 		}
+		projectIDs = append(projectIDs, projectType.ID)
+		selected = append(selected, bundleID)
 	}
-
-	sort.Strings(projectIDs)
-	if len(projectIDs) > 1 {
-		key := compositionKey(projectIDs)
-		if len(projectIDs) != 2 || !supportedProjectCompositions[key] {
-			return []string{"base"}, nil
-		}
+	if !analyze.SupportedComposition(projectIDs) {
+		sort.Strings(projectIDs)
+		return []string{"base"}, projectIDs, nil
 	}
-
-	selected := []string{"base"}
-	for _, projectID := range projectIDs {
-		selected = append(selected, bundleAliases[projectID])
-	}
-
-	for _, excluded := range opts.ExcludeBundles {
-		bundleID, ok := bundleAliases[excluded]
-		if !ok {
-			return nil, fmt.Errorf("unknown bundle: %s", excluded)
-		}
-		if bundleID == "base" {
-			return nil, fmt.Errorf("cannot exclude the base bundle")
-		}
-		selected = remove(selected, bundleID)
-	}
-
-	return expandBundleDependencies(selected)
+	selected, err = expandBundleDependencies(selected)
+	return selected, nil, err
 }
 
 func expandBundleDependencies(selected []string) ([]string, error) {
@@ -293,37 +262,23 @@ func containsBundle(values []string, want string) bool {
 }
 
 func validateBundleSelection(selected []string) error {
-	projectBundles := make([]string, 0, len(selected))
+	ids := make([]string, 0, len(selected))
 	for _, bundleID := range selected {
-		if bundleID == "base" {
-			continue
+		if bundleID != "base" {
+			ids = append(ids, projectBundleID(bundleID))
 		}
-		projectBundles = append(projectBundles, bundleID)
 	}
-	if len(projectBundles) <= 1 {
+	if analyze.SupportedComposition(ids) {
 		return nil
-	}
-
-	ids := make([]string, 0, len(projectBundles))
-	for _, bundleID := range projectBundles {
-		ids = append(ids, projectBundleID(bundleID))
 	}
 	sort.Strings(ids)
-	key := compositionKey(ids)
-	if len(ids) == 2 && supportedProjectCompositions[key] {
-		return nil
-	}
-
 	return fmt.Errorf("explicit bundle selection is incompatible: %v", ids)
 }
 
+// projectBundleID returns the canonical project name of a bundle. It derives
+// the name from the bundle identity because several aliases can share a bundle.
 func projectBundleID(bundleID string) string {
-	for key, value := range bundleAliases {
-		if value == bundleID {
-			return key
-		}
-	}
-	return bundleID
+	return strings.TrimPrefix(bundleID, "project-")
 }
 
 func addLanguageSecurityRules(set *InstallSet, result analyze.AnalysisResult) {
@@ -345,13 +300,6 @@ func addLanguageSecurityRules(set *InstallSet, result analyze.AnalysisResult) {
 	}
 }
 
-func compositionKey(ids []string) string {
-	if len(ids) != 2 {
-		return ""
-	}
-	return ids[0] + "+" + ids[1]
-}
-
 func uniqSorted(values []string) []string {
 	seen := make(map[string]bool, len(values))
 	result := make([]string, 0, len(values))
@@ -363,16 +311,5 @@ func uniqSorted(values []string) []string {
 		result = append(result, value)
 	}
 	sort.Strings(result)
-	return result
-}
-
-func remove(values []string, target string) []string {
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		if value == target {
-			continue
-		}
-		result = append(result, value)
-	}
 	return result
 }

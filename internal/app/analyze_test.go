@@ -60,10 +60,8 @@ func TestRunAnalyzeRejectsUnexpectedFlagOnStderr(t *testing.T) {
 
 func TestRunAnalyzeVerboseShowsConflictSection(t *testing.T) {
 	workDir := t.TempDir()
-	mustWriteAppAnalyzeFile(t, filepath.Join(workDir, "package.json"), `{"dependencies":{"react":"1.0.0","express":"1.0.0"}}`)
-	if err := os.MkdirAll(filepath.Join(workDir, "src"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteAppAnalyzeFile(t, filepath.Join(workDir, "package.json"), `{"dependencies":{"express":"1.0.0"}}`)
+	mustWriteAppAnalyzeFile(t, filepath.Join(workDir, "main.tf"), "terraform {}\n")
 	if err := os.MkdirAll(filepath.Join(workDir, "api"), 0o755); err != nil {
 		t.Fatal(err)
 	}

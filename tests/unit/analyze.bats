@@ -57,14 +57,37 @@ teardown() {
   assert_contains "$output" "bundles: base, project-desktop, project-plugin, shared-testing"
 }
 
-@test "afs analyze --verbose reports unresolved conflict details" {
-  mkdir -p src api
+@test "afs analyze combines frontend and backend signals" {
   echo '{"dependencies":{"react":"1.0.0","express":"1.0.0"}}' > package.json
 
   run "$ROOT_DIR/bin/afs" analyze --verbose
   assert_success
+  assert_contains "$output" "type: backend, frontend"
+  assert_contains "$output" "bundles: base, project-backend, project-frontend, shared-testing"
+  assert_not_contains "$output" "Conflict"
+}
+
+@test "afs analyze does not treat a generic src directory as frontend" {
+  mkdir -p src
+  echo '[package]' > Cargo.toml
+  echo '' > src/lib.rs
+
+  run "$ROOT_DIR/bin/afs" analyze --verbose
+  assert_success
+  assert_contains "$output" "type: unknown"
+  assert_not_contains "$output" "frontend"
+  assert_not_contains "$output" "package.json"
+}
+
+@test "afs analyze --verbose reports unresolved conflict details" {
+  mkdir -p api
+  echo '{"dependencies":{"express":"1.0.0"}}' > package.json
+  echo 'terraform {}' > main.tf
+
+  run "$ROOT_DIR/bin/afs" analyze --verbose
+  assert_success
   assert_contains "$output" "Conflict"
-  assert_contains "$output" "unsupported automatic composition: backend, frontend"
+  assert_contains "$output" "unsupported automatic composition: backend, infra"
   assert_contains "$output" "fallback: base bundle only"
 }
 

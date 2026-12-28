@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -340,7 +341,7 @@ func inspectRepository(ctx context.Context, root string) (repositoryInventory, e
 			}
 			return nil
 		}
-		if d.IsDir() && ignoredAnalysisDir(d.Name()) {
+		if d.IsDir() && ignoredAnalysisDir(rel) {
 			return filepath.SkipDir
 		}
 		paths = append(paths, rel)
@@ -360,9 +361,15 @@ func inspectRepository(ctx context.Context, root string) (repositoryInventory, e
 	return inventory, err
 }
 
-func ignoredAnalysisDir(name string) bool {
-	switch strings.ToLower(name) {
-	case ".git", "node_modules", "vendor", "templates", "dist", "build", "out", "target", ".next", "coverage", ".cache", ".venv", "venv", ".tox", ".gradle", ".terraform", ".turbo", "generated":
+// ignoredAnalysisDir skips generated and vendored directories at any depth. Only
+// a root templates directory is a distribution payload.
+func ignoredAnalysisDir(rel string) bool {
+	lower := strings.ToLower(rel)
+	if lower == "templates" {
+		return true
+	}
+	switch path.Base(lower) {
+	case ".git", "node_modules", "vendor", "dist", "build", "out", "target", ".next", "coverage", ".cache", ".venv", "venv", ".tox", ".gradle", ".terraform", ".turbo", "generated":
 		return true
 	default:
 		return false

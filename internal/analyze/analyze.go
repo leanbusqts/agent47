@@ -114,7 +114,7 @@ func (Service) AnalyzeContext(ctx context.Context, root string, opts AnalyzeOpti
 		result.Warnings = append(result.Warnings, "No strong project signals found.")
 	}
 	if result.UnresolvedConflict {
-		result.Warnings = append(result.Warnings, "Multiple project types detected with no supported automatic composition.")
+		result.Warnings = append(result.Warnings, UnsupportedCompositionWarning)
 	}
 	if opts.Deep {
 		readiness, audit, err := analyzeDeepWithInventory(ctx, root, result, inventory)
@@ -181,7 +181,7 @@ type repoSignals struct {
 	coreDirs        map[string]bool
 	coreExtCounts   map[string]int
 	packageJSON     string
-	goMod           string
+	goRequires      map[string]bool
 	swiftPackage    string
 	evidence        []EvidenceItem
 	hasSkills       bool
@@ -191,6 +191,9 @@ type repoSignals struct {
 	hasGoMod        bool
 	hasGradle       bool
 	hasSwiftPackage bool
+	manifest        packageManifest
+	// jvmBuildSources maps inspected Gradle and Maven files to their contents.
+	jvmBuildSources map[string]string
 }
 
 func scan(root string) (repoSignals, error) {
@@ -203,12 +206,13 @@ func scan(root string) (repoSignals, error) {
 
 func scanInventory(ctx context.Context, inventory repositoryInventory) (repoSignals, error) {
 	signals := repoSignals{
-		files:         make(map[string]bool),
-		dirs:          make(map[string]bool),
-		extCounts:     make(map[string]int),
-		coreFiles:     make(map[string]bool),
-		coreDirs:      make(map[string]bool),
-		coreExtCounts: make(map[string]int),
+		files:           make(map[string]bool),
+		dirs:            make(map[string]bool),
+		extCounts:       make(map[string]int),
+		coreFiles:       make(map[string]bool),
+		coreDirs:        make(map[string]bool),
+		coreExtCounts:   make(map[string]int),
+		jvmBuildSources: make(map[string]string),
 	}
 	root := inventory.Root
 	for _, entry := range inventory.Entries {
@@ -249,13 +253,17 @@ func scanInventory(ctx context.Context, inventory repositoryInventory) (repoSign
 			read, readErr := safeReadRepositoryFile(root, rel, maxInspectedFileBytes)
 			if readErr == nil && !read.Truncated {
 				signals.packageJSON = string(read.Body)
+				signals.manifest = parsePackageManifest(signals.packageJSON)
 			}
 			signals.evidence = append(signals.evidence, evidence("technology", "package-json", "Detected package.json", rel))
 		case "go.mod":
 			signals.hasGoMod = true
 			read, readErr := safeReadRepositoryFile(root, rel, maxInspectedFileBytes)
 			if readErr == nil && !read.Truncated {
-				signals.goMod = string(read.Body)
+				signals.goRequires = make(map[string]bool)
+				if !inspectGoModule(read.Body, signals.goRequires) {
+					signals.goRequires = nil
+				}
 			}
 			signals.evidence = append(signals.evidence, evidence("technology", "go-mod", "Detected go.mod", rel))
 		case "Package.swift":
@@ -268,6 +276,13 @@ func scanInventory(ctx context.Context, inventory repositoryInventory) (repoSign
 		case "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts":
 			signals.hasGradle = true
 			signals.evidence = append(signals.evidence, evidence("technology", "gradle", "Detected Gradle build file", rel))
+		}
+		switch rel {
+		case "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "app/build.gradle", "app/build.gradle.kts", "gradle/libs.versions.toml", "pom.xml":
+			read, readErr := safeReadRepositoryFile(root, rel, maxInspectedFileBytes)
+			if readErr == nil && !read.Truncated {
+				signals.jvmBuildSources[rel] = activeBuildSource(string(read.Body))
+			}
 		}
 
 	}
@@ -317,41 +332,41 @@ func detectTechnologies(signals repoSignals) []DetectedTechnology {
 	if signals.hasPackageJSON {
 		detected = append(detected, DetectedTechnology{ID: "node", Confidence: ConfidenceHigh, Evidence: []string{"package.json"}})
 	}
-	if strings.Contains(signals.packageJSON, `"typescript"`) || signals.coreExtCounts[".ts"] > 0 || signals.coreExtCounts[".tsx"] > 0 {
-		detected = append(detected, DetectedTechnology{ID: "typescript", Confidence: confidenceFromCount(signals.coreExtCounts[".ts"]+signals.coreExtCounts[".tsx"], "package.json"), Evidence: collectEvidence(signals, "package.json", ".ts/.tsx files")})
+	if signals.manifest.dependsOnAny("typescript") || signals.coreExtCounts[".ts"] > 0 || signals.coreExtCounts[".tsx"] > 0 {
+		detected = append(detected, DetectedTechnology{ID: "typescript", Confidence: confidenceFromCount(signals.coreExtCounts[".ts"]+signals.coreExtCounts[".tsx"], "package.json"), Evidence: observed(signal{"package.json", signals.manifest.dependsOnAny("typescript")}, signal{".ts/.tsx files", signals.coreExtCounts[".ts"]+signals.coreExtCounts[".tsx"] > 0})})
 	}
-	if strings.Contains(signals.packageJSON, `"react"`) || signals.coreExtCounts[".tsx"] > 0 {
-		detected = append(detected, DetectedTechnology{ID: "react", Confidence: confidenceFromCount(signals.coreExtCounts[".tsx"], "package.json"), Evidence: collectEvidence(signals, "package.json", ".tsx files")})
+	if signals.manifest.dependsOnAny("react") || signals.coreExtCounts[".tsx"] > 0 {
+		detected = append(detected, DetectedTechnology{ID: "react", Confidence: confidenceFromCount(signals.coreExtCounts[".tsx"], "package.json"), Evidence: observed(signal{"package.json", signals.manifest.dependsOnAny("react")}, signal{".tsx files", signals.coreExtCounts[".tsx"] > 0})})
 	}
-	if strings.Contains(signals.packageJSON, `"tailwindcss"`) || hasPrefixFile(signals.files, "tailwind.config.") {
-		detected = append(detected, DetectedTechnology{ID: "tailwind", Confidence: ConfidenceMedium, Evidence: collectEvidence(signals, "tailwind.config.*", "package.json")})
+	if signals.manifest.dependsOnAny("tailwindcss") || hasPrefixFile(signals.files, "tailwind.config.") {
+		detected = append(detected, DetectedTechnology{ID: "tailwind", Confidence: ConfidenceMedium, Evidence: observed(append(patternSignals(signals.files, "tailwind.config."), signal{"package.json", signals.manifest.dependsOnAny("tailwindcss")})...)})
 	}
 	if signals.hasGradle || signals.coreExtCounts[".kt"] > 0 || signals.coreExtCounts[".java"] > 0 {
-		detected = append(detected, DetectedTechnology{ID: "java-kotlin", Confidence: confidenceFromCount(signals.coreExtCounts[".kt"]+signals.coreExtCounts[".java"], "Gradle"), Evidence: collectEvidence(signals, "build.gradle", ".kt/.java files")})
+		detected = append(detected, DetectedTechnology{ID: "java-kotlin", Confidence: confidenceFromCount(signals.coreExtCounts[".kt"]+signals.coreExtCounts[".java"], "Gradle"), Evidence: observed(append(fileSignals(signals.files, "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"), signal{".kt/.java files", signals.coreExtCounts[".kt"]+signals.coreExtCounts[".java"] > 0})...)})
 	}
 	if signals.hasSwiftPackage || signals.coreExtCounts[".swift"] > 0 {
-		detected = append(detected, DetectedTechnology{ID: "swift", Confidence: confidenceFromCount(signals.coreExtCounts[".swift"], "Package.swift"), Evidence: collectEvidence(signals, "Package.swift", ".swift files")})
+		detected = append(detected, DetectedTechnology{ID: "swift", Confidence: confidenceFromCount(signals.coreExtCounts[".swift"], "Package.swift"), Evidence: observed(signal{"Package.swift", signals.hasSwiftPackage}, signal{".swift files", signals.coreExtCounts[".swift"] > 0})})
 	}
 	if signals.coreExtCounts[".py"] > 0 || signals.files["pyproject.toml"] || signals.files["requirements.txt"] {
-		detected = append(detected, DetectedTechnology{ID: "python", Confidence: confidenceFromCount(signals.coreExtCounts[".py"], "pyproject.toml"), Evidence: collectEvidence(signals, "pyproject.toml", ".py files")})
+		detected = append(detected, DetectedTechnology{ID: "python", Confidence: confidenceFromCount(signals.coreExtCounts[".py"], "pyproject.toml"), Evidence: observed(append(fileSignals(signals.files, "pyproject.toml", "requirements.txt"), signal{".py files", signals.coreExtCounts[".py"] > 0})...)})
 	}
 	if signals.coreExtCounts[".cs"] > 0 || hasSuffixFile(signals.files, ".csproj") || hasSuffixFile(signals.files, ".sln") {
-		detected = append(detected, DetectedTechnology{ID: "csharp", Confidence: confidenceFromCount(signals.coreExtCounts[".cs"], ".csproj"), Evidence: collectEvidence(signals, ".csproj", ".cs files")})
+		detected = append(detected, DetectedTechnology{ID: "csharp", Confidence: confidenceFromCount(signals.coreExtCounts[".cs"], ".csproj"), Evidence: observed(signal{".csproj files", hasSuffixFile(signals.files, ".csproj")}, signal{".sln files", hasSuffixFile(signals.files, ".sln")}, signal{".cs files", signals.coreExtCounts[".cs"] > 0})})
 	}
 	if signals.coreExtCounts[".sh"] > 0 || signals.coreExtCounts[".bash"] > 0 || signals.coreExtCounts[".bats"] > 0 || signals.files["install.sh"] || signals.coreDirs["scripts"] {
-		detected = append(detected, DetectedTechnology{ID: "shell", Confidence: confidenceFromCount(signals.coreExtCounts[".sh"]+signals.coreExtCounts[".bash"]+signals.coreExtCounts[".bats"], "scripts/"), Evidence: collectEvidence(signals, "install.sh", "shell files")})
+		detected = append(detected, DetectedTechnology{ID: "shell", Confidence: confidenceFromCount(signals.coreExtCounts[".sh"]+signals.coreExtCounts[".bash"]+signals.coreExtCounts[".bats"], "scripts/"), Evidence: shellEvidence(signals)})
 	}
 	if countInfraSignals(signals) > 0 {
-		detected = append(detected, DetectedTechnology{ID: "infra", Confidence: confidenceFromSignals(countInfraSignals(signals)), Evidence: collectEvidence(signals, ".tf files", "helmfile.yaml", "charts/", "terraform/")})
+		detected = append(detected, DetectedTechnology{ID: "infra", Confidence: confidenceFromSignals(countInfraSignals(signals)), Evidence: infraEvidence(signals)})
 	}
 	if countMonorepoSignals(signals) > 0 {
-		detected = append(detected, DetectedTechnology{ID: "workspace-tooling", Confidence: confidenceFromSignals(countMonorepoSignals(signals)), Evidence: collectEvidence(signals, "pnpm-workspace.yaml", "turbo.json", "nx.json", "lerna.json")})
+		detected = append(detected, DetectedTechnology{ID: "workspace-tooling", Confidence: confidenceFromSignals(countMonorepoSignals(signals)), Evidence: monorepoEvidence(signals)})
 	}
 	if countDesktopSignals(signals) > 0 {
-		detected = append(detected, DetectedTechnology{ID: "desktop-runtime", Confidence: confidenceFromSignals(countDesktopSignals(signals)), Evidence: collectEvidence(signals, "package.json", "src-tauri/", "wails.json", "Package.swift", ".macOS(")})
+		detected = append(detected, DetectedTechnology{ID: "desktop-runtime", Confidence: confidenceFromSignals(countDesktopSignals(signals)), Evidence: desktopEvidence(signals)})
 	}
 	if countPluginSignals(signals) > 0 {
-		detected = append(detected, DetectedTechnology{ID: "plugin-hosting", Confidence: confidenceFromSignals(countPluginSignals(signals)), Evidence: collectEvidence(signals, "plugin.json", ".codex-plugin/plugin.json", "plugins/", "plugin/")})
+		detected = append(detected, DetectedTechnology{ID: "plugin-hosting", Confidence: confidenceFromSignals(countPluginSignals(signals)), Evidence: pluginEvidence(signals)})
 	}
 	detected = append(detected, detectTestingTechnologies(signals)...)
 
@@ -372,7 +387,7 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 		if hasPrefixFile(signals.files, "vitest.config.") || hasPrefixFile(signals.files, "vitest.workspace.") {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "vitest", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "package.json", "vitest.config.*", "vitest.workspace.*")})
+		detected = append(detected, DetectedTechnology{ID: "vitest", Confidence: confidenceFromSignals(signalsCount), Evidence: observed(append(patternSignals(signals.files, "vitest.config.", "vitest.workspace."), signal{"package.json", containsAny(signals.packageJSON, `"vitest"`, `"@vitest/ui"`)})...)})
 	}
 	if containsAny(signals.packageJSON, `"jest"`, `"@jest/"`) || hasPrefixFile(signals.files, "jest.config.") || hasPrefixFile(signals.files, "jest.setup.") {
 		signalsCount := 0
@@ -382,7 +397,7 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 		if hasPrefixFile(signals.files, "jest.config.") || hasPrefixFile(signals.files, "jest.setup.") {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "jest", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "package.json", "jest.config.*", "jest.setup.*")})
+		detected = append(detected, DetectedTechnology{ID: "jest", Confidence: confidenceFromSignals(signalsCount), Evidence: observed(append(patternSignals(signals.files, "jest.config.", "jest.setup."), signal{"package.json", containsAny(signals.packageJSON, `"jest"`, `"@jest/"`)})...)})
 	}
 	if containsAny(signals.packageJSON, `"playwright"`, `"@playwright/test"`) || hasPrefixFile(signals.files, "playwright.config.") || signals.dirs["playwright"] {
 		signalsCount := 0
@@ -392,7 +407,7 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 		if hasPrefixFile(signals.files, "playwright.config.") || signals.dirs["playwright"] {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "playwright", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "package.json", "playwright.config.*", "playwright/")})
+		detected = append(detected, DetectedTechnology{ID: "playwright", Confidence: confidenceFromSignals(signalsCount), Evidence: observed(append(patternSignals(signals.files, "playwright.config."), signal{"package.json", containsAny(signals.packageJSON, `"playwright"`, `"@playwright/test"`)}, signal{"playwright/", signals.dirs["playwright"]})...)})
 	}
 	if containsAny(signals.packageJSON, `"cypress"`) || hasPrefixFile(signals.files, "cypress.config.") || signals.dirs["cypress"] {
 		signalsCount := 0
@@ -402,14 +417,14 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 		if hasPrefixFile(signals.files, "cypress.config.") || signals.dirs["cypress"] {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "cypress", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "package.json", "cypress.config.*", "cypress/")})
+		detected = append(detected, DetectedTechnology{ID: "cypress", Confidence: confidenceFromSignals(signalsCount), Evidence: observed(append(patternSignals(signals.files, "cypress.config."), signal{"package.json", containsAny(signals.packageJSON, `"cypress"`)}, signal{"cypress/", signals.dirs["cypress"]})...)})
 	}
 	if signals.hasGoMod && countFilesWithSuffix(signals.files, "_test.go") > 0 {
 		signalsCount := 1
 		if countFilesWithSuffix(signals.files, "_test.go") > 0 {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "go-test", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "go.mod", "_test.go files")})
+		detected = append(detected, DetectedTechnology{ID: "go-test", Confidence: confidenceFromSignals(signalsCount), Evidence: []string{"go.mod", "_test.go files"}})
 	}
 	if countFilesWithSuffix(signals.files, ".bats") > 0 || (signals.dirs["tests"] && countFilesWithSuffix(signals.files, ".bats") > 0) {
 		signalsCount := 0
@@ -419,7 +434,7 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 		if signals.dirs["tests"] {
 			signalsCount++
 		}
-		detected = append(detected, DetectedTechnology{ID: "bats", Confidence: confidenceFromSignals(signalsCount), Evidence: collectEvidence(signals, "tests/", ".bats files")})
+		detected = append(detected, DetectedTechnology{ID: "bats", Confidence: confidenceFromSignals(signalsCount), Evidence: observed(signal{"tests/", signals.dirs["tests"]}, signal{".bats files", true})})
 	}
 
 	return detected
@@ -427,34 +442,24 @@ func detectTestingTechnologies(signals repoSignals) []DetectedTechnology {
 
 func detectProjectTypes(signals repoSignals) []DetectedProjectType {
 	var detected []DetectedProjectType
+	// A type is reported only when the repository contains evidence for it.
+	add := func(id string, confidence Confidence, evidence []string) {
+		if len(evidence) > 0 {
+			detected = append(detected, DetectedProjectType{ID: id, Confidence: confidence, Evidence: evidence})
+		}
+	}
 
-	if signals.coreDirs["cmd"] || strings.Contains(signals.goMod, "cobra") || strings.Contains(signals.packageJSON, `"bin"`) || signals.files["install.sh"] || signals.files["install.ps1"] {
-		detected = append(detected, DetectedProjectType{ID: "cli", Confidence: ConfidenceHigh, Evidence: collectEvidence(signals, "cmd/", "install.sh", "install.ps1")})
+	add("cli", ConfidenceHigh, cliEvidence(signals))
+	add("monorepo-tooling", confidenceFromSignals(countMonorepoSignals(signals)), monorepoEvidence(signals))
+	add("mobile", ConfidenceHigh, mobileEvidence(signals))
+	add("frontend", confidenceFromCount(signals.coreExtCounts[".tsx"]+signals.coreExtCounts[".jsx"], "package.json"), frontendEvidence(signals))
+	add("backend", ConfidenceHigh, backendEvidence(signals))
+	if signals.coreDirs["scripts"] || signals.files["install.sh"] || shellFileCount(signals) >= 2 {
+		add("scripts", confidenceFromCount(shellFileCount(signals), "scripts/"), shellEvidence(signals))
 	}
-	if countMonorepoSignals(signals) > 0 {
-		detected = append(detected, DetectedProjectType{ID: "monorepo-tooling", Confidence: confidenceFromSignals(countMonorepoSignals(signals)), Evidence: collectEvidence(signals, "pnpm-workspace.yaml", "turbo.json", "nx.json", "lerna.json", "apps/", "packages/")})
-	}
-	if signals.dirs["android"] || signals.dirs["ios"] || signals.hasGradle || countSwiftMobileSignals(signals) > 0 {
-		detected = append(detected, DetectedProjectType{ID: "mobile", Confidence: ConfidenceHigh, Evidence: collectEvidence(signals, "android/", "ios/", "Gradle", "Package.swift", ".iOS(", ".watchOS(", ".tvOS(")})
-	}
-	if hasPrefixDir(signals.coreDirs, "src") || hasPrefixDir(signals.coreDirs, "app") || hasPrefixDir(signals.coreDirs, "pages") || strings.Contains(signals.packageJSON, `"next"`) || strings.Contains(signals.packageJSON, `"astro"`) || strings.Contains(signals.packageJSON, `"react"`) {
-		detected = append(detected, DetectedProjectType{ID: "frontend", Confidence: confidenceFromCount(signals.coreExtCounts[".tsx"]+signals.coreExtCounts[".jsx"], "package.json"), Evidence: collectEvidence(signals, "src/", "app/", "pages/", "package.json")})
-	}
-	if signals.coreDirs["api"] || signals.coreDirs["server"] || signals.coreDirs["handlers"] || strings.Contains(signals.goMod, "gin-gonic") || strings.Contains(signals.goMod, "labstack/echo") || strings.Contains(signals.packageJSON, `"express"`) || strings.Contains(signals.packageJSON, `"fastify"`) {
-		detected = append(detected, DetectedProjectType{ID: "backend", Confidence: ConfidenceHigh, Evidence: collectEvidence(signals, "api/", "server/", "handlers/", "framework dependency")})
-	}
-	if signals.coreDirs["scripts"] || signals.files["install.sh"] || signals.coreExtCounts[".sh"]+signals.coreExtCounts[".bash"]+signals.coreExtCounts[".bats"] >= 2 {
-		detected = append(detected, DetectedProjectType{ID: "scripts", Confidence: confidenceFromCount(signals.coreExtCounts[".sh"]+signals.coreExtCounts[".bash"]+signals.coreExtCounts[".bats"], "scripts/"), Evidence: collectEvidence(signals, "scripts/", "shell files")})
-	}
-	if countInfraSignals(signals) > 0 {
-		detected = append(detected, DetectedProjectType{ID: "infra", Confidence: confidenceFromSignals(countInfraSignals(signals)), Evidence: collectEvidence(signals, ".tf files", "helmfile.yaml", "charts/", "terraform/", "infra/")})
-	}
-	if countDesktopSignals(signals) > 0 {
-		detected = append(detected, DetectedProjectType{ID: "desktop", Confidence: confidenceFromSignals(countDesktopSignals(signals)), Evidence: collectEvidence(signals, "package.json", "src-tauri/", "wails.json", "Package.swift", ".macOS(")})
-	}
-	if countPluginSignals(signals) > 0 {
-		detected = append(detected, DetectedProjectType{ID: "plugin", Confidence: confidenceFromSignals(countPluginSignals(signals)), Evidence: collectEvidence(signals, "plugin.json", ".codex-plugin/plugin.json", "plugins/", "plugin/")})
-	}
+	add("infra", confidenceFromSignals(countInfraSignals(signals)), infraEvidence(signals))
+	add("desktop", confidenceFromSignals(countDesktopSignals(signals)), desktopEvidence(signals))
+	add("plugin", confidenceFromSignals(countPluginSignals(signals)), pluginEvidence(signals))
 
 	sort.Slice(detected, func(i, j int) bool {
 		return detected[i].ID < detected[j].ID
@@ -476,29 +481,15 @@ func detectManagedState(signals repoSignals) ManagedState {
 }
 
 func detectUnresolvedConflict(projectTypes []DetectedProjectType) (bool, []string) {
-	if len(projectTypes) <= 1 {
-		return false, nil
-	}
-
 	ids := make([]string, 0, len(projectTypes))
 	for _, projectType := range projectTypes {
 		ids = append(ids, projectType.ID)
 	}
 	sort.Strings(ids)
-	if len(ids) == 2 && supportedAutomaticComposition(ids[0], ids[1]) {
+	if SupportedComposition(ids) {
 		return false, nil
 	}
-
 	return true, ids
-}
-
-func supportedAutomaticComposition(left string, right string) bool {
-	switch left + "+" + right {
-	case "cli+scripts", "cli+monorepo-tooling", "desktop+plugin", "desktop+scripts":
-		return true
-	default:
-		return false
-	}
 }
 
 func countInfraSignals(signals repoSignals) int {
@@ -623,17 +614,6 @@ func confidenceFromSignals(count int) Confidence {
 	}
 }
 
-func collectEvidence(signals repoSignals, values ...string) []string {
-	var evidence []string
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		evidence = append(evidence, value)
-	}
-	return evidence
-}
-
 func evidence(kind string, id string, detail string, paths ...string) EvidenceItem {
 	return EvidenceItem{ID: id, Kind: kind, Detail: detail, SourcePaths: paths}
 }
@@ -702,15 +682,6 @@ func containsAny(body string, needles ...string) bool {
 func hasSuffixFile(files map[string]bool, suffix string) bool {
 	for file := range files {
 		if strings.HasSuffix(file, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasPrefixDir(dirs map[string]bool, prefix string) bool {
-	for dir := range dirs {
-		if dir == prefix || strings.HasPrefix(dir, prefix+"/") {
 			return true
 		}
 	}

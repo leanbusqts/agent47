@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -24,7 +25,7 @@ import (
 const (
 	TargetPath       = ".agent47/context.md"
 	SchemaVersion    = 1
-	rendererVersion  = 1
+	rendererVersion  = 2
 	MaxDocumentBytes = 12 * 1024
 	maxEntries       = 5000
 	maxDepth         = 8
@@ -98,8 +99,14 @@ type testLink struct {
 }
 
 type command struct {
-	Invocation string `json:"invocation"`
-	Evidence   string `json:"evidence"`
+	Invocation string   `json:"invocation"`
+	Evidence   []string `json:"evidence"`
+	// Basis is "declared" for a named target or script, and "inferred" for an
+	// ecosystem convention backed by a root manifest.
+	Basis string `json:"basis"`
+	// Platform is set only when the evidence applies to one platform family.
+	Platform string `json:"platform,omitempty"`
+	Test     bool   `json:"test,omitempty"`
 }
 
 type graphModel struct {
@@ -115,8 +122,11 @@ type graphModel struct {
 	Tests           []testLink      `json:"tests"`
 	Manifests       []string        `json:"manifests"`
 	Policies        []string        `json:"policies"`
-	Commands        []command       `json:"commands"`
-	Bounds          []string        `json:"bounds"`
+	// InstalledPolicies are present, or about to be installed, without evidence
+	// in the repository that they apply.
+	InstalledPolicies []string  `json:"installed_policies"`
+	Commands          []command `json:"commands"`
+	Bounds            []string  `json:"bounds"`
 }
 
 type sourceFile struct {
@@ -142,7 +152,7 @@ type componentState struct {
 
 var safePathPattern = regexp.MustCompile(`^[A-Za-z0-9._@+:/-]+$`)
 var verifyNamePattern = regexp.MustCompile(`(?i)(^|[-_.:])(test|tests|check|verify|lint|build|typecheck|smoke)([-_.:]|$)`)
-var makeTargetPattern = regexp.MustCompile(`(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*):(?:[^=]|$)`)
+var testNamePattern = regexp.MustCompile(`(?i)(^|[-_.:])tests?([-_.:]|$)`)
 var relativeImportPattern = regexp.MustCompile(`(?m)(?:import\s+(?:[^'"\n]+\s+from\s+)?|export\s+[^'"\n]+\s+from\s+|require\s*\()\s*['"](\.{1,2}/[A-Za-z0-9._@+/-]+)['"]`)
 var pythonRelativePattern = regexp.MustCompile(`(?m)^\s*from\s+(\.+[A-Za-z0-9_.]*)\s+import\s+`)
 var goMainPattern = regexp.MustCompile(`(?m)^\s*func\s+main\s*\(`)
@@ -241,7 +251,7 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 	var sources []sourceFile
 	var manifests []string
 	var policies []string
-	var commands []command
+	commandFiles := map[string][]byte{}
 	entries := 0
 	filesRead := 0
 	bytesRead := int64(0)
@@ -276,7 +286,7 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 			}
 			return nil
 		}
-		if entry.IsDir() && ignoredDir(entry.Name()) {
+		if entry.IsDir() && ignoredDir(rel) {
 			return filepath.SkipDir
 		}
 		if strings.Count(rel, "/")+1 > maxDepth {
@@ -295,7 +305,7 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 			model.Bounds = appendUnique(model.Bounds, "symlinks not followed")
 			return nil
 		}
-		if entry.IsDir() {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
 		if !safePath(rel) {
@@ -310,7 +320,8 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 			policies = append(policies, rel)
 		}
 		language := sourceLanguage(rel)
-		needBody := language != "" || rel == "Makefile" || rel == "package.json"
+		commandEvidence := isCommandEvidence(rel)
+		needBody := language != "" || commandEvidence
 		if !needBody || filesRead >= maxFilesRead || bytesRead >= maxTotalBytes {
 			if needBody {
 				model.Bounds = appendUnique(model.Bounds, "source inspection byte/file limit reached")
@@ -328,11 +339,8 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 		}
 		filesRead++
 		bytesRead += int64(len(body))
-		if rel == "Makefile" {
-			commands = append(commands, makeCommands(body, rel)...)
-		}
-		if rel == "package.json" {
-			commands = append(commands, packageCommands(body, rel)...)
+		if commandEvidence {
+			commandFiles[rel] = body
 		}
 		if language == "" {
 			return nil
@@ -390,8 +398,10 @@ func inspect(ctx context.Context, root string, analysis analyze.AnalysisResult, 
 	model.Relationships = buildRelationships(sources, states, root, manifests, &model.Bounds)
 	model.Tests = buildTestLinks(states, &model.Bounds)
 	model.Manifests = capStrings(uniqueSorted(manifests), 60, "manifest/config list capped", &model.Bounds)
-	model.Policies = capStrings(filterApplicablePolicies(policies, opts.PlannedPolicies, analysis, states), 60, "policy list capped", &model.Bounds)
-	model.Commands = capCommands(commands, 40, &model.Bounds)
+	applicable, installed := classifyPolicies(policies, analysis, states)
+	model.Policies = capStrings(applicable, 60, "policy list capped", &model.Bounds)
+	model.InstalledPolicies = capStrings(installed, 60, "installed policy list capped", &model.Bounds)
+	model.Commands = capCommands(verificationCommands(commandFiles, fileSet), 40, &model.Bounds)
 	model.Bounds = uniqueSorted(model.Bounds)
 	return model, nil
 }
@@ -626,9 +636,16 @@ func render(model graphModel) []byte {
 	})
 	renderItems("Manifests and Configuration", len(model.Manifests), 700, func(index int) string { return "`" + model.Manifests[index] + "`" })
 	renderItems("Applicable Policy", len(model.Policies), 900, func(index int) string { return "`" + model.Policies[index] + "`" })
+	if len(model.InstalledPolicies) > 0 {
+		renderItems("Installed Policy Without Inferred Applicability", len(model.InstalledPolicies), 900, func(index int) string { return "`" + model.InstalledPolicies[index] + "`" })
+	}
 	renderItems("Verification Commands", len(model.Commands), 1000, func(index int) string {
 		item := model.Commands[index]
-		return "`" + item.Invocation + "` — evidence: `" + item.Evidence + "` (not executed)"
+		basis := item.Basis
+		if item.Platform != "" {
+			basis += " for " + item.Platform
+		}
+		return "`" + item.Invocation + "` — evidence: " + codeList(item.Evidence) + " (" + basis + ", not executed)"
 	})
 	bounds := append([]string(nil), model.Bounds...)
 	if outputFull {
@@ -720,9 +737,15 @@ func canonicalRoot(root string) (string, error) {
 	return filepath.Clean(canonical), nil
 }
 
-func ignoredDir(name string) bool {
-	switch strings.ToLower(name) {
-	case ".git", ".agent47", "node_modules", "vendor", "templates", "dist", "build", "out", "target", ".next", "coverage", ".cache", ".venv", "venv", ".tox", ".gradle", ".terraform", ".turbo", "generated":
+// ignoredDir skips generated and vendored directories at any depth. Only a root
+// templates directory is a distribution payload; nested ones hold source.
+func ignoredDir(rel string) bool {
+	lower := strings.ToLower(rel)
+	if lower == "templates" {
+		return true
+	}
+	switch path.Base(lower) {
+	case ".git", ".agent47", "node_modules", "vendor", "dist", "build", "out", "target", ".next", "coverage", ".cache", ".venv", "venv", ".tox", ".gradle", ".terraform", ".turbo", "generated":
 		return true
 	default:
 		return false
@@ -856,11 +879,10 @@ func isPolicy(path string) bool {
 	return base == "AGENTS.md" || (strings.HasPrefix(path, "rules/") && (strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")))
 }
 
-func filterApplicablePolicies(values, planned []string, analysis analyze.AnalysisResult, states map[string]*componentState) []string {
-	plannedSet := map[string]bool{}
-	for _, path := range planned {
-		plannedSet[filepath.ToSlash(filepath.Clean(path))] = true
-	}
+// classifyPolicies separates policy whose applicability is supported by
+// repository evidence from known rules that are merely present. It does not
+// guess why a rule is present: a map cannot prove an explicit selection.
+func classifyPolicies(values []string, analysis analyze.AnalysisResult, states map[string]*componentState) (applicable, installed []string) {
 	types := map[string]bool{}
 	for _, value := range analysis.ProjectTypes {
 		types[value.ID] = true
@@ -885,10 +907,9 @@ func filterApplicablePolicies(values, planned []string, analysis analyze.Analysi
 		"security-js-ts.yaml": true, "security-py.yaml": true, "security-shell.yaml": true,
 		"security-swift.yaml": true, "shared-cli-behavior.yaml": true, "shared-testing.yaml": true,
 	}
-	var result []string
 	for _, path := range uniqueSorted(values) {
 		base := filepath.Base(path)
-		include := plannedSet[path] || base == "AGENTS.md"
+		include := base == "AGENTS.md"
 		switch base {
 		case "rules-cross.yaml", "security-global.yaml", "security-shell.yaml":
 			include = true
@@ -916,10 +937,12 @@ func filterApplicablePolicies(values, planned []string, analysis analyze.Analysi
 			include = true
 		}
 		if include {
-			result = append(result, path)
+			applicable = append(applicable, path)
+		} else {
+			installed = append(installed, path)
 		}
 	}
-	return uniqueSorted(result)
+	return applicable, installed
 }
 
 func parseGoImports(body []byte) []string {
@@ -1020,21 +1043,73 @@ func resolveRelativeComponent(source sourceFile, imported string, states map[str
 	return ""
 }
 
-func makeCommands(body []byte, evidence string) []command {
+// isCommandEvidence limits command discovery to files at the project root, so
+// the map never implies that a nested package command runs from there.
+func isCommandEvidence(path string) bool {
+	switch path {
+	case "Makefile", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "pytest.ini":
+		return true
+	default:
+		return false
+	}
+}
+
+// verificationCommands prefers declared commands. It infers a conventional test
+// command only when the root declares no test target or script.
+func verificationCommands(bodies map[string][]byte, files map[string]bool) []command {
+	declared := append(makeCommands(bodies["Makefile"]), packageCommands(bodies["package.json"])...)
+	for _, item := range declared {
+		if item.Test {
+			return declared
+		}
+	}
+	return append(declared, inferredTestCommands(bodies, files)...)
+}
+
+func inferredTestCommands(bodies map[string][]byte, files map[string]bool) []command {
 	var result []command
-	for _, match := range makeTargetPattern.FindAllSubmatch(body, -1) {
-		name := string(match[1])
-		if verificationName(name) {
-			result = append(result, command{Invocation: "make " + name, Evidence: evidence})
+	infer := func(invocation, platform string, evidence ...string) {
+		result = append(result, command{Invocation: invocation, Evidence: evidence, Basis: "inferred", Platform: platform, Test: true})
+	}
+	if analyze.HasGoModule(bodies["go.mod"]) {
+		infer("go test ./...", "", "go.mod")
+	}
+	if analyze.HasCargoManifest(bodies["Cargo.toml"]) {
+		infer("cargo test", "", "Cargo.toml")
+	}
+	if analyze.HasPytestINI(bodies["pytest.ini"]) {
+		infer("pytest", "", "pytest.ini")
+	} else if analyze.HasPytestProjectConfig(bodies["pyproject.toml"]) {
+		infer("pytest", "", "pyproject.toml")
+	}
+	for _, build := range analyze.GradleBuildFiles() {
+		if !files[build] {
+			continue
+		}
+		if files["gradlew"] {
+			infer("./gradlew test", "Unix-like systems", "gradlew", build)
+		}
+		if files["gradlew.bat"] {
+			infer(`.\gradlew.bat test`, "Windows", "gradlew.bat", build)
+		}
+		break
+	}
+	return result
+}
+
+func makeCommands(body []byte) []command {
+	var result []command
+	for _, name := range analyze.MakeTargets(body) {
+		if safeCommandName(name) {
+			result = append(result, declaredCommand("make ", name, "Makefile"))
 		}
 	}
 	return result
 }
 
-func packageCommands(body []byte, evidence string) []command {
+func packageCommands(body []byte) []command {
 	var value struct {
-		Scripts        map[string]json.RawMessage `json:"scripts"`
-		PackageManager string                     `json:"packageManager"`
+		PackageManager string `json:"packageManager"`
 	}
 	if json.Unmarshal(body, &value) != nil {
 		return nil
@@ -1045,33 +1120,34 @@ func packageCommands(body []byte, evidence string) []command {
 		manager = declaredManager
 	}
 	var result []command
-	for name := range value.Scripts {
-		if safePath(name) && !strings.Contains(name, "/") && verificationName(name) {
-			result = append(result, command{Invocation: manager + " run " + name, Evidence: evidence})
+	for _, name := range analyze.PackageScripts(body) {
+		if safeCommandName(name) {
+			result = append(result, declaredCommand(manager+" run ", name, "package.json"))
 		}
 	}
 	return result
 }
 
-func verificationName(name string) bool {
-	lower := strings.ToLower(name)
-	return !strings.HasPrefix(lower, "clean") && !strings.HasPrefix(lower, "remove") && verifyNamePattern.MatchString(name)
+func declaredCommand(prefix, name, evidence string) command {
+	return command{Invocation: prefix + name, Evidence: []string{evidence}, Basis: "declared", Test: testNamePattern.MatchString(name)}
 }
 
+// safeCommandName rejects names that a runner could read as an option or path.
+func safeCommandName(name string) bool {
+	return safePath(name) && !strings.Contains(name, "/") && !strings.HasPrefix(name, "-") && !strings.HasPrefix(name, ".") && verificationName(name)
+}
+
+func verificationName(name string) bool {
+	return !analyze.IsCleanupCommand(name) && verifyNamePattern.MatchString(name)
+}
+
+// capCommands lists test commands first so that rendering limits drop the less
+// useful entries.
 func capCommands(values []command, limit int, bounds *[]string) []command {
-	seen := map[string]bool{}
-	var result []command
-	for _, value := range values {
-		key := value.Invocation + "\x00" + value.Evidence
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		result = append(result, value)
-	}
+	result := append([]command(nil), values...)
 	sort.Slice(result, func(i, j int) bool {
-		if result[i].Invocation == result[j].Invocation {
-			return result[i].Evidence < result[j].Evidence
+		if result[i].Test != result[j].Test {
+			return result[i].Test
 		}
 		return result[i].Invocation < result[j].Invocation
 	})
