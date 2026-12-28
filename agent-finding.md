@@ -1,6 +1,6 @@
 # Agent findings
 
-The original review examined agent47 **2.0.4** (commit `5e3a3b5`) on 2026-12-27. The table and follow-up describe the unreleased working tree. The reproductions, line numbers, and original suggested fixes below describe that earlier commit. See [SPEC.md](SPEC.md) for current behavior.
+The original review examined agent47 **2.0.4** (commit `5e3a3b5`) on 2026-12-27. The table and follow-up describe [PR #1](https://github.com/leanbusqts/agent47/pull/1). The reproductions, line numbers, and original suggested fixes below describe that earlier commit. See [SPEC.md](SPEC.md) for current behavior.
 
 | ID | Priority | Finding | Status |
 |---|---|---|---|
@@ -12,11 +12,11 @@ The original review examined agent47 **2.0.4** (commit `5e3a3b5`) on 2026-12-27.
 | [F-06](#f-06) | Low | Duplicate composition definitions and rule copies | Resolved |
 | [F-07](#f-07) | High | Invalid manifest or wrapper evidence can produce a false ready result | Reported cases fixed |
 | [F-08](#f-08) | Medium | Cleanup commands can displace real tests | Resolved |
-| [F-09](#f-09) | Critical | SEC-global-025 needs local and enforced remote checks | Pending publication and required check |
+| [F-09](#f-09) | Critical | SEC-global-025 needs local and enforced remote checks | Required check active on main |
 
 ## Follow-up
 
-- F-01 and F-02 now preserve the previous runtime when an upgrade is skipped and use canonical bundle IDs. The macOS upgrade check used the real v2.0.1 tag. Native Windows verification still depends on CI.
+- F-01 and F-02 now preserve the previous runtime when an upgrade is skipped and use canonical bundle IDs. The macOS upgrade check used the real v2.0.1 tag. The [native Windows installation checks](https://github.com/leanbusqts/agent47/actions/runs/52319291947/job/161809581439) passed, including the skipped upgrade and composition scenarios.
 - F-03 keeps the generic policy and its mirror identical. F-05 measures 40,740 bytes for base and 48,730 for minimal Go. F-06 uses one composition table and checks rule mirrors for drift.
 - F-04 now distinguishes React Native from web-only React, validates Node bin mappings, checks declared Go requirements, and ignores commented JVM declarations and build-tool-only Android dependencies. See [stack regressions](internal/analyze/stacks_test.go). Only the six documented pairs compose automatically. Three detected types still use the documented fallback unless an exclusion settles the conflict.
 
@@ -30,7 +30,9 @@ Cleanup segments in Make targets and package scripts are excluded. The name `go-
 
 ### F-09
 
-GitHub Secret Scanning and Push Protection were enabled when checked. The local pre-commit hook is installed in this checkout. The new `secret-scan` CI job needs to be published, run and made mandatory on `main`. See [the maintainer instructions](RUNBOOK.md#secret-scanning). The historical scan flagged two mirrored copies of the same old policy example. Neither copy remains in the current files.
+GitHub Secret Scanning and Push Protection were enabled when checked. After [the first successful scan](https://github.com/leanbusqts/agent47/actions/runs/52319291947/job/161809581402), [the main branch ruleset](https://github.com/leanbusqts/agent47/rules/30712247) began requiring `secret-scan` from GitHub Actions. GitHub reported it as a passing required check on PR #1.
+
+The local pre-commit hook blocked a staged synthetic credential and redacted the value in an isolated test. Each clone needs [local setup](RUNBOOK.md#secret-scanning). The historical scan flagged two mirrored copies of the same old policy example. Neither copy remains in the current files.
 
 ## Original review
 
