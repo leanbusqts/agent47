@@ -28,8 +28,13 @@ var (
 			{name: "analyze-deep", run: verifyInstalledAnalyzeDeep},
 			{name: "map", run: verifyInstalledMap},
 			{name: "init", run: verifyInstalledInit},
+			{name: "map-policy", run: verifyInstalledMapPolicy},
+			{name: "policy", run: verifyInstalledPolicy},
+			{name: "init-preserves-documents", run: verifyInstalledInitPreservesDocuments},
 			{name: "init-force-cleans-legacy", run: verifyInstalledInitForceCleansLegacy},
 			{name: "reinstall-force", run: verifyForceReinstall},
+			{name: "upgrade-without-force", run: verifyUpgradeWithoutForce},
+			{name: "compositions", run: verifyInstalledCompositions},
 			{name: "uninstall", run: verifyUninstallCleanup},
 		}
 	}
