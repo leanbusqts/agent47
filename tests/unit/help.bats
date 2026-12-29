@@ -30,3 +30,21 @@ teardown() {
   assert_not_contains "$output" "add-agent"
   assert_not_contains "$output" "--dry-run"
 }
+
+@test "afs help flags print help and change nothing" {
+  run afs help
+  assert_success
+  local expected="$output"
+  local args
+
+  for args in "--help" "-h" "init --help" "init --force -h" "map --help" "uninstall --help"; do
+    # shellcheck disable=SC2086
+    run afs $args
+    assert_success
+    [ "$output" = "$expected" ]
+  done
+
+  [ ! -e AGENTS.md ]
+  [ ! -e rules ]
+  [ ! -e .agent47 ]
+}

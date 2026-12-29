@@ -68,7 +68,7 @@ afs init --exclude-bundle scripts
 If a repository mixes types that [cannot be combined](SPEC.md#52-init), init installs only the base rules and warns you. Use `--exclude-bundle` or a single `--bundle` to choose what applies.
 
 > [!WARNING]
-> `afs init --force` is destructive. It replaces the whole `rules/` directory, removes `skills/` and `prompts/`, and deletes `specs/spec.yml` and `.agents/specs/spec.yml`, including any custom files in those directories. Run the preview first and review the `remove` list.
+> `afs init --force` is destructive. It replaces `AGENTS.md` and the whole `rules/` directory, removes `skills/` and `prompts/`, and deletes `specs/spec.yml` and `.agents/specs/spec.yml`, including any custom files in those directories. Run the preview first and review the `update` and `remove` lists.
 
 ```bash
 afs init --force --preview

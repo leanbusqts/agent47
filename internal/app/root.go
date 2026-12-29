@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/leanbusqts/agent47/internal/cli"
 	"github.com/leanbusqts/agent47/internal/runtime"
@@ -16,22 +17,20 @@ func NewRoot(out cli.Output) *Root {
 }
 
 func (r *Root) Run(ctx context.Context, cfg runtime.Config, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || helpRequested(args) {
 		r.printHelp(cfg.Version)
 		return 0
 	}
-	if args[0] == "help" {
+	switch args[0] {
+	case internalInstallCommand:
+		return r.runInstallInternal(ctx, cfg, args[1:])
+	case "help":
 		if len(args) != 1 {
 			r.out.Diagnosticf("Usage: afs help\n")
 			return 2
 		}
 		r.printHelp(cfg.Version)
 		return 0
-	}
-
-	switch args[0] {
-	case internalInstallCommand:
-		return r.runInstallInternal(ctx, cfg, args[1:])
 	case "version":
 		if len(args) != 1 {
 			r.out.Diagnosticf("Usage: afs version\n")
@@ -56,24 +55,57 @@ func (r *Root) Run(ctx context.Context, cfg runtime.Config, args []string) int {
 	}
 }
 
+// helpRequested reports whether a public command line asks for help. Unknown
+// and internal commands keep their own diagnostics.
+func helpRequested(args []string) bool {
+	switch args[0] {
+	case "--help", "-h":
+		return true
+	case "help", "version", "analyze", "map", "init", "doctor", "uninstall":
+		return slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h")
+	default:
+		return false
+	}
+}
+
+const helpText = `agent47 Agent CLI (command: afs, Agent Forty-Seven)
+Version: %s
+
+Prepares a repository for coding agents by installing AGENTS.md, rules/,
+and .agent47/context.md. Run project commands from the repository root.
+
+Set up a repository:
+  1. afs analyze --deep --verbose   Check the detected type and readiness gaps
+  2. afs init --preview             Review the plan; nothing is written
+  3. afs init                       Apply it; existing files are kept
+
+Project commands:
+  afs analyze [--json] [--verbose] [--evidence] [--deep]
+      Report project types, applicable rules, and readiness. Read-only.
+  afs init [--bundle <name> ...] [--exclude-bundle <name> ...]
+           [--force] [--preview]
+      Install the policy and rules. Applies without asking unless --preview.
+      --bundle, --exclude-bundle correct a wrong or conflicting detection.
+      --force updates a repository that already has a policy. It replaces
+      AGENTS.md and all of rules/, and deletes skills/, prompts/, and legacy
+      task specs, including custom files. Run afs init --force --preview first.
+  afs map [--force]
+      Create or refresh .agent47/context.md.
+      --force discards manual edits to that file.
+
+Core commands:
+  afs help
+  afs version
+  afs doctor [--json] [--check-update|--check-update-force|--fail-on-warn]
+      Check the installed runtime. Only the update checks may use the network.
+  afs uninstall
+      Remove the installed runtime. Initialized repositories are not changed.
+`
+
 func (r *Root) printHelp(version string) {
 	r.printHelpWith(r.out.Printf, version)
 }
 
 func (r *Root) printHelpWith(write func(string, ...any), version string) {
-	write("agent47 Agent CLI (command: afs, Agent Forty-Seven)\n")
-	write("Version: %s\n", version)
-	write("\n")
-	write("Core commands:\n")
-	write("  afs help\n")
-	write("  afs version\n")
-	write("  afs uninstall\n")
-	write("  afs doctor [--json] [--check-update|--check-update-force|--fail-on-warn]\n")
-	write("\n")
-	write("Project commands:\n")
-	write("  afs analyze [--json] [--verbose] [--evidence] [--deep]\n")
-	write("  afs map [--force]\n")
-	write("  afs init [--bundle <name> ...] [--exclude-bundle <name> ...]\n")
-	write("           [--force] [--preview]\n")
-	write("           --force replaces rules/ and removes legacy skills, prompts, and task specs\n")
+	write(helpText, version)
 }

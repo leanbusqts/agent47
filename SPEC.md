@@ -63,6 +63,8 @@ Public exit codes:
 
 Primary results use stdout; diagnostics use stderr.
 
+`afs --help`, `afs -h`, and either flag after any public command print the same text as `afs help` and exit 0 without running the command. The help states the setup order, which commands write files, and what `--force` replaces and deletes.
+
 ## 4. Analyze
 
 `afs analyze` is read-only and deterministic. It detects repository types and technologies, resolves bundles and rule templates, and may emit raw or classification evidence.

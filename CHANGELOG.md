@@ -1,6 +1,17 @@
 # CHANGELOG
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-29
+
+### Added
+- `--help` and `-h` print the help and exit 0, alone or after any public command. The command does not run.
+
+### Changed
+- `afs help` explains what each command does and which ones write files, and gives the recommended order to set up a repository.
+
+### Fixed
+- The help and README now state that `afs init --force` also replaces `AGENTS.md`. The help also warns that it deletes custom files in the directories it replaces or removes.
+
 ## [2.1.1] - 2026-12-29
 
 ### Removed
