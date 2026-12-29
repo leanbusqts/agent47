@@ -1,6 +1,11 @@
 # CHANGELOG
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-29
+
+### Removed
+- Removed the internal review notes in `agent-finding.md` and their link from the README. The CLI, policy, and rules are unchanged.
+
 ## [2.1.0] - 2026-12-28
 
 ### Added

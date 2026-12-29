@@ -79,4 +79,4 @@ Repository documentation and unrelated paths are preserved. See [Init](SPEC.md#5
 
 ## Development
 
-[RUNBOOK.md](RUNBOOK.md) covers maintainer checks, [local secret scanning](RUNBOOK.md#secret-scanning), the policy mirror, releases, and diagnosis. [SPEC.md](SPEC.md) is the product contract, and [CHANGELOG.md](CHANGELOG.md) records what changed in each version. [Agent findings](agent-finding.md) tracks the original review and its follow-up.
+[RUNBOOK.md](RUNBOOK.md) covers maintainer checks, [local secret scanning](RUNBOOK.md#secret-scanning), the policy mirror, releases, and diagnosis. [SPEC.md](SPEC.md) is the product contract, and [CHANGELOG.md](CHANGELOG.md) records what changed in each version.
